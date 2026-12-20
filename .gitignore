@@ -1,0 +1,17 @@
+# Build & packaging outputs
+target/
+dist/
+*.app/
+
+# Runtime portable config, logs & service state
+*.ini
+*.log
+*.state
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# OS metadata
+.DS_Store
+Thumbs.db

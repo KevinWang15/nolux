@@ -1,0 +1,13 @@
+The Android platform adapts portions of gpui-mobile by Balamurali Pandranki.
+https://github.com/itsbalamurali/gpui-mobile/tree/391d8b5bf9803020cf6eba09c5d0758d21fd17f5
+
+Used under the Apache License, Version 2.0 (see ../../LICENSE-APACHE).
+The platform now uses the workspace GPUI and renderer directly, a single
+NativeActivity host, and callbacks owned by the GPUI thread. Only the Android
+support needed by this backend is included.
+
+The NativeActivity event handling incorporates MIT-licensed code from
+Outpost. Copyright (c) 2026 Ke Wang and Outpost contributors. See LICENSE-MIT.
+
+Noto Color Emoji is licensed under the SIL Open Font License, Version 1.1.
+See assets/NotoColorEmoji-OFL.txt.
