@@ -42,6 +42,8 @@ Modern OLED and Mini-LED displays keep glowing when a standard SDR "black" windo
 
 ```text
 .
+├── .github/workflows/ci.yml     # Windows x64 + macOS Universal CI, Apple notarization & Release
+├── packaging/macos/             # Info.plist, Developer ID G2 CA, universal bundle & notary scripts
 ├── nolux/                       # Main Rust application crate (binary: Nolux)
 │   ├── src/
 │   │   ├── main.rs              # Thin entry delegating to platform::entry_point()
@@ -100,6 +102,15 @@ cargo build --release
 ```
 
 See [nolux/MACOS_HANDOVER.md](nolux/MACOS_HANDOVER.md) for the full macOS runtime & HDR verification checklist.
+
+## CI, macOS Notarization & Releases
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every push to `main`, pull request, `v*` tag, or manual `workflow_dispatch`:
+
+- **Windows (x64):** `cargo test --locked`, `cargo build --release --locked`, and `tools/check_pe.py` verification (`level="asInvoker"`).
+- **macOS (Universal — `arm64` + `x86_64`):** installs the Xcode Metal toolchain if needed, runs `cargo test --locked`, builds both architectures, and packages a universal `Nolux.app` via `packaging/macos/package.sh`.
+- **Developer ID Signing & Apple Notarization:** runs automatically on `v*` tags (matching `nolux/Cargo.toml`) or via manual `workflow_dispatch` on `main` (`notarize_macos` / `publish_release`), using the `macos-signing` GitHub Environment (`MAC_CERTIFICATE_P12`, `MAC_CERTIFICATE_PASSWORD`, `MAC_NOTARY_APPLE_ID`, `MAC_NOTARY_APP_PASSWORD`, `MAC_TEAM_ID`). Signs, notarizes, staples, and Gatekeeper-verifies both `Nolux-macos.zip` and `Nolux-macos.dmg`.
+- **GitHub Release:** publishes `Nolux-<version>-macos-universal.dmg`, `Nolux-<version>-macos-universal.zip`, `Nolux-<version>-windows-x64.exe`, and `SHA256SUMS.txt`.
 
 ## License
 

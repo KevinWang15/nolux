@@ -1,0 +1,254 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      notarize_macos:
+        description: Sign and notarize the Mac app and DMG for distribution
+        type: boolean
+        default: false
+      publish_release:
+        description: Create a GitHub Release with notarized macOS .dmg/.zip and Windows .exe
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows (x64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: nolux
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: nolux
+
+      - name: Test
+        run: cargo test --locked
+
+      # Release builds use the precompiled HLSL shaders committed in the GPUI fork.
+      - name: Build release
+        run: cargo build --release --locked
+
+      - name: Verify PE imports and asInvoker manifest
+        run: python tools/check_pe.py target/release/Nolux.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nolux-windows
+          path: nolux/target/release/Nolux.exe
+          if-no-files-found: error
+
+  macos:
+    name: macOS (Universal)
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: nolux
+
+      # GPUI compiles its Metal shaders at build time; newer Xcode versions ship
+      # the Metal toolchain as a separate downloadable component.
+      - name: Ensure Metal toolchain
+        run: |
+          if ! xcrun -sdk macosx metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun -sdk macosx metal --version
+          fi
+
+      - name: Test
+        working-directory: nolux
+        run: cargo test --locked
+
+      - name: Build universal release binary
+        working-directory: nolux
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+
+      - name: Package Nolux.app
+        run: |
+          bash packaging/macos/package.sh nolux/target/macos-bundle \
+            nolux/target/aarch64-apple-darwin/release/Nolux \
+            nolux/target/x86_64-apple-darwin/release/Nolux
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nolux-macos
+          path: nolux/target/macos-bundle/Nolux-macos.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  notarize:
+    name: Sign and notarize macOS download
+    if: >-
+      (github.event_name == 'workflow_dispatch' && (inputs.notarize_macos || inputs.publish_release) && github.ref == 'refs/heads/main')
+      || startsWith(github.ref, 'refs/tags/v')
+    needs: macos
+    runs-on: macos-latest
+    timeout-minutes: 45
+    environment: macos-signing
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: nolux-macos
+          path: unsigned
+
+      - name: Sign, notarize and verify ZIP and DMG with Gatekeeper
+        env:
+          MAC_CERTIFICATE_P12: ${{ secrets.MAC_CERTIFICATE_P12 }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          MAC_NOTARY_APPLE_ID: ${{ secrets.MAC_NOTARY_APPLE_ID }}
+          MAC_NOTARY_APP_PASSWORD: ${{ secrets.MAC_NOTARY_APP_PASSWORD }}
+          MAC_TEAM_ID: ${{ secrets.MAC_TEAM_ID }}
+        run: >-
+          bash packaging/macos/notarize.sh
+          unsigned/Nolux-macos.zip
+          Nolux
+          com.nolux.app
+          signed/Nolux-macos.zip
+          signed/Nolux-macos.dmg
+          arm64 x86_64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nolux-macos-notarized
+          path: signed/Nolux-macos.zip
+          if-no-files-found: error
+          compression-level: 0
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nolux-macos-dmg
+          path: signed/Nolux-macos.dmg
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    name: Publish GitHub Release
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.publish_release && github.ref == 'refs/heads/main')
+      || startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, notarize]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: nolux-macos-dmg
+          path: release-in/macos
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: nolux-macos-notarized
+          path: release-in/macos
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: nolux-windows
+          path: release-in/windows
+
+      - name: Publish release with platform binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -nE 's/^version = "([^"]+)"/\1/p' nolux/Cargo.toml | head -n 1)"
+          if [ -z "$VERSION" ]; then
+            echo "error: could not read crate version from nolux/Cargo.toml" >&2
+            exit 1
+          fi
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            TAG="$GITHUB_REF_NAME"
+            if [ "$TAG" != "v${VERSION}" ]; then
+              echo "error: tag $TAG does not match nolux/Cargo.toml version v${VERSION}" >&2
+              exit 1
+            fi
+          else
+            TAG="v${VERSION}"
+          fi
+
+          mkdir -p release-assets
+          cp release-in/macos/Nolux-macos.dmg "release-assets/Nolux-${VERSION}-macos-universal.dmg"
+          cp release-in/macos/Nolux-macos.zip "release-assets/Nolux-${VERSION}-macos-universal.zip"
+          cp release-in/windows/Nolux.exe "release-assets/Nolux-${VERSION}-windows-x64.exe"
+
+          file "release-assets/Nolux-${VERSION}-windows-x64.exe" | grep -E 'PE32\+.*x86-64'
+          unzip -tq "release-assets/Nolux-${VERSION}-macos-universal.zip"
+          (cd release-assets && sha256sum \
+            "Nolux-${VERSION}-macos-universal.dmg" \
+            "Nolux-${VERSION}-macos-universal.zip" \
+            "Nolux-${VERSION}-windows-x64.exe" > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+
+          cat > release-notes.md <<EOF
+          ## Nolux ${VERSION}
+
+          True 0-nit HDR / EDR OLED screensaver for Windows and macOS — built with Rust, Direct3D 11 / DXGI HDR10, Apple Metal EDR, and GPUI.
+
+          ### Downloads
+
+          - **macOS (Universal — Apple Silicon & Intel, Developer ID signed & Apple notarized):**
+            - \`Nolux-${VERSION}-macos-universal.dmg\` — open the DMG and drag **Nolux.app** to **Applications**.
+            - \`Nolux-${VERSION}-macos-universal.zip\` — standalone signed & stapled app bundle archive.
+          - **Windows (x64, zero-UAC Standard Mode with optional permanent Admin Mode):**
+            - \`Nolux-${VERSION}-windows-x64.exe\` — standalone portable executable.
+          - **Checksums:** \`SHA256SUMS.txt\`
+          EOF
+
+          assets=(
+            "release-assets/Nolux-${VERSION}-macos-universal.dmg"
+            "release-assets/Nolux-${VERSION}-macos-universal.zip"
+            "release-assets/Nolux-${VERSION}-windows-x64.exe"
+            "release-assets/SHA256SUMS.txt"
+          )
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber "${assets[@]}"
+            gh release edit "$TAG" --title "Nolux ${VERSION}" --notes-file release-notes.md
+          else
+            extra=()
+            if [ "${GITHUB_REF_TYPE:-}" != "tag" ]; then
+              extra=(--target "$GITHUB_SHA")
+            fi
+            gh release create "$TAG" \
+              "${assets[@]}" \
+              "${extra[@]}" \
+              --title "Nolux ${VERSION}" \
+              --notes-file release-notes.md
+          fi
