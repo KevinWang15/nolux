@@ -29,7 +29,7 @@ Modern OLED and Mini-LED displays keep glowing when a standard SDR "black" windo
 - **Unobtrusive Wake Behavior**: Waking from blackout never forces the dashboard open if it was hidden in the tray, and restores your previously active foreground window seamlessly.
 
 ### Languages
-- **English (default), 简体中文, 日本語**: switch instantly from the title-bar language control. Every surface (dashboard, status notices, tray / Menu Bar menu, native error dialogs) re-translates live, and each locale renders in its native UI font (Segoe UI / Microsoft YaHei UI / Yu Gothic UI on Windows; Helvetica Neue / PingFang SC / Hiragino Sans on macOS). The choice persists as `language=en|zh|ja` in `nolux.ini`.
+- **English (default), 简体中文, 日本語**: switch instantly from the title-bar language dropdown menu. Every surface (dashboard, status notices, tray / Menu Bar menu, native error dialogs) re-translates live, and each locale renders in its native UI font (Segoe UI / Microsoft YaHei UI / Yu Gothic UI on Windows; Helvetica Neue / PingFang SC / Hiragino Sans on macOS). The choice persists as `language=en|zh|ja` in `nolux.ini`.
 
 ### macOS
 - **Linear 0-nit Metal EDR + Hardware Backlight Off**: Fullscreen `CAMetalLayer` (`RGBA16Float`, `wantsExtendedDynamicRangeContent = true`, `kCGColorSpaceExtendedLinearSRGB`) across all displays—covering Menu Bar, Dock, notch, and fullscreen Spaces—plus optional hardware backlight turn-off (`DisplayServices.framework`) for non-HDR built-in panels with automatic restoration on wake or `SIGTERM`/`SIGINT`.

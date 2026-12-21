@@ -631,6 +631,22 @@ struct TextLayoutInner {
     bounds: Option<Bounds<Pixels>>,
 }
 
+/// Applies the text style's line-count bounds to a measured text size: at least `min_lines`
+/// tall (reserved space) and at most `line_clamp` lines tall.
+fn bound_line_count(
+    size: &mut Size<Pixels>,
+    min_lines: Option<usize>,
+    line_clamp: Option<usize>,
+    line_height: Pixels,
+) {
+    if let Some(max_lines) = line_clamp {
+        size.height = size.height.min(line_height * max_lines as f32);
+    }
+    if let Some(min_lines) = min_lines {
+        size.height = size.height.max(line_height * min_lines as f32);
+    }
+}
+
 /// Text's CSS min-content size: as wide as its widest piece between line
 /// break opportunities (trailing spaces hang), and as tall as it is wrapped
 /// to that width.
@@ -713,8 +729,10 @@ impl TextLayout {
                     && known_dimensions.width.is_none()
                     && available_space.width == crate::AvailableSpace::MinContent
                 {
-                    return min_content_size(&text, font_size, &runs, line_height, window)
+                    let mut size = min_content_size(&text, font_size, &runs, line_height, window)
                         .unwrap_or_default();
+                    bound_line_count(&mut size, text_style.min_lines, text_style.line_clamp, line_height);
+                    return size;
                 }
 
                 let wrap_width = if text_style.white_space == WhiteSpace::Normal {
@@ -825,16 +843,23 @@ impl TextLayout {
                     )
                     .log_err()
                 else {
+                    let mut fallback_size = Size::default();
+                    bound_line_count(
+                        &mut fallback_size,
+                        text_style.min_lines,
+                        text_style.line_clamp,
+                        line_height,
+                    );
                     element_state.0.borrow_mut().replace(TextLayoutInner {
                         lines: Default::default(),
                         len: 0,
                         line_height,
                         wrap_width,
                         truncate_width,
-                        size: Some(Size::default()),
+                        size: Some(fallback_size),
                         bounds: None,
                     });
-                    return Size::default();
+                    return fallback_size;
                 };
 
                 let mut size: Size<Pixels> = Size::default();
@@ -843,6 +868,7 @@ impl TextLayout {
                     size.height += line_size.height;
                     size.width = size.width.max(line_size.width).ceil();
                 }
+                bound_line_count(&mut size, text_style.min_lines, text_style.line_clamp, line_height);
 
                 element_state.0.borrow_mut().replace(TextLayoutInner {
                     lines,

@@ -5,6 +5,7 @@ pub(super) static CATALOG: Catalog = Catalog {
     app_title: "Nolux",
     brand_subtitle: "Zero Light",
     language_changed: "Language set to English",
+    language_menu_label: "Language",
 
     // Durations & counts
     duration_s: "{s} sec",
@@ -70,8 +71,8 @@ pub(super) static CATALOG: Catalog = Catalog {
     elevated_mode_title: "Admin rights granted · permanent lock mode not enabled",
     chip_desktop_hdr: "Desktop 0-nit HDR",
     chip_fullscreen_guard: "Fullscreen guard",
-    chip_lock_protection: "Win+L lock protection",
-    chip_windowed_video: "Windowed video guard",
+    chip_lock_protection: "Win+L lock screen",
+    chip_windowed_video: "Windowed video",
     upgrade_desc: "One UAC prompt switches permanently: installs the lock service, migrates launch at login and replaces this standard process.",
     upgrade_action: "Upgrade to admin",
     enable_admin_action: "Enable admin mode",

@@ -1,14 +1,15 @@
 //! [`Popover`] and [`DropdownMenu`] anchored floating panels.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use smallvec::SmallVec;
 
 use crate::{
-    Anchor, Animation, AnimationExt, AnyElement, App, ClickEvent, ElementId, FocusHandle,
-    FontWeight, IntoElement, KeyDownEvent, ParentElement, Pixels, RenderOnce, SharedString,
-    StyleRefinement, Styled, Window, anchored, deferred, div, ease_out_quint, point, prelude::*,
-    px,
+    Anchor, Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, ElementId, FocusHandle,
+    FontWeight, IntoElement, KeyDownEvent, MouseDownEvent, ParentElement, Pixels, RenderOnce,
+    SharedString, StyleRefinement, Styled, Window, anchored, canvas, deferred, div,
+    ease_out_quint, point, prelude::*, px,
 };
 use crate::icons::{Icon, IconSize, LucideIcon};
 
@@ -67,6 +68,9 @@ impl Popover {
 
     /// Registers a callback invoked when clicking outside the open popover.
     ///
+    /// Clicks on the trigger are not "outside": the trigger's own click handler decides whether
+    /// to close, so a toggle trigger closes the popover instead of closing and reopening it.
+    ///
     /// Accepts `cx.listener(|this, _, window, cx| ...)` directly.
     pub fn on_close(mut self, handler: impl Fn(&(), &mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Rc::new(handler));
@@ -87,9 +91,15 @@ impl Styled for Popover {
 }
 
 impl RenderOnce for Popover {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let on_close = self.on_close;
+        let trigger_bounds = window
+            .use_keyed_state((self.id.clone(), "trigger-bounds"), cx, |_, _| {
+                Rc::new(Cell::new(None::<Bounds<Pixels>>))
+            })
+            .read(cx)
+            .clone();
 
         let panel = if self.open {
             let mut card = div()
@@ -107,7 +117,13 @@ impl RenderOnce for Popover {
                 .shadow_lg()
                 .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                 .when_some(on_close, |el, cb| {
-                    el.on_mouse_down_out(move |_, window, cx| cb(&(), window, cx))
+                    let trigger_bounds = trigger_bounds.clone();
+                    el.on_mouse_down_out(move |ev: &MouseDownEvent, window, cx| {
+                        if trigger_bounds.get().is_some_and(|b| b.contains(&ev.position)) {
+                            return;
+                        }
+                        cb(&(), window, cx)
+                    })
                 })
                 .children(self.content);
             crate::Refineable::refine(card.style(), &self.style);
@@ -137,7 +153,21 @@ impl RenderOnce for Popover {
             .id(self.id)
             .flex()
             .flex_col()
-            .when_some(self.trigger, |el, trigger| el.child(trigger))
+            .when_some(self.trigger, |el, trigger| {
+                el.child(
+                    div()
+                        .relative()
+                        .child(
+                            canvas(
+                                move |bounds, _, _| trigger_bounds.set(Some(bounds)),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                        .child(trigger),
+                )
+            })
             .when_some(panel, |el, panel| el.child(div().h_0().child(panel)))
     }
 }
@@ -265,6 +295,7 @@ impl MenuEntry {
 pub struct DropdownMenu {
     id: ElementId,
     open: bool,
+    anchor: Anchor,
     trigger: Option<AnyElement>,
     entries: Vec<MenuEntry>,
     min_width: Pixels,
@@ -285,6 +316,7 @@ impl DropdownMenu {
         Self {
             id: id.into(),
             open,
+            anchor: Anchor::TopLeft,
             trigger: None,
             entries: Vec::new(),
             min_width: px(210.),
@@ -293,6 +325,12 @@ impl DropdownMenu {
             style: StyleRefinement::default(),
             on_close: None,
         }
+    }
+
+    /// Sets the anchor corner of the floating menu relative to the trigger.
+    pub fn anchor(mut self, anchor: Anchor) -> Self {
+        self.anchor = anchor;
+        self
     }
 
     /// Sets the trigger element.
@@ -582,7 +620,9 @@ impl RenderOnce for DropdownMenu {
             }
         });
 
-        let mut pop = Popover::new(self.id, self.open).p(px(4.));
+        let mut pop = Popover::new(self.id, self.open)
+            .anchor(self.anchor)
+            .p(px(4.));
         if let Some(trigger) = self.trigger {
             pop = pop.trigger(trigger);
         }

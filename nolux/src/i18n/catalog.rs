@@ -25,6 +25,7 @@ catalog! {
     app_title,
     brand_subtitle,
     language_changed,
+    language_menu_label,
 
     // Durations & counts
     duration_s,

@@ -18,7 +18,7 @@ use objc2_app_kit::{
 use objc2_core_foundation::CGSize;
 use objc2_core_graphics::{
     kCGColorSpaceExtendedLinearSRGB, CGColorSpace, CGDisplayHideCursor, CGDisplayIsBuiltin,
-    CGDisplayShowCursor, CGError, CGMainDisplayID,
+    CGDisplayShowCursor, CGError, CGMainDisplayID, CGShieldingWindowLevel,
 };
 use objc2_foundation::{MainThreadMarker, NSRect, NSString};
 use objc2_metal::{
@@ -209,6 +209,12 @@ impl Drop for Surface {
     }
 }
 
+fn blackout_window_level() -> isize {
+    // Shielding level sits above floating panes, PiP, Spotlight/Raycast, notch overlays, and
+    // screensavers while remaining below the system Lock Screen.
+    (CGShieldingWindowLevel() as isize).max(NSScreenSaverWindowLevel)
+}
+
 pub struct Blackout {
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     surfaces: Vec<Surface>,
@@ -257,7 +263,7 @@ impl Blackout {
 
             let window: Retained<NSWindow> = BlackoutWindow::new(mtm, frame).into_super();
             unsafe { window.setReleasedWhenClosed(false) };
-            window.setLevel(NSScreenSaverWindowLevel);
+            window.setLevel(blackout_window_level());
             window.setFrame_display(frame, true);
             window.setCollectionBehavior(
                 NSWindowCollectionBehavior::CanJoinAllSpaces
@@ -400,11 +406,20 @@ impl Blackout {
         Self::new()
     }
 
-    pub fn refresh(&self) -> PlatformResult<()> {
+    pub fn ensure_topmost(&mut self) {
+        let level = blackout_window_level();
+        for surface in &self.surfaces {
+            surface.window.setLevel(level);
+            surface.window.orderFrontRegardless();
+        }
+    }
+
+    pub fn refresh(&mut self) -> PlatformResult<()> {
+        let level = blackout_window_level();
         for surface in &self.surfaces {
             present_zero_frame(&self.queue, &surface.layer)
                 .map_err(PlatformError::wrap(ErrorKind::BlackoutPresent))?;
-            surface.window.setLevel(NSScreenSaverWindowLevel);
+            surface.window.setLevel(level);
             surface.window.orderFrontRegardless();
         }
         Ok(())

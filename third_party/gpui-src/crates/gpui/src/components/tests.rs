@@ -4527,6 +4527,130 @@ fn probe_bounds(
 
 const SENTENCE: &str = "Drag files from your desktop or click to open the native file dialog.";
 
+/// Height of 12px/18px text inside a 160px-wide column with the given line-count style.
+fn line_box_height(
+    cx: &mut TestAppContext,
+    text: &'static str,
+    style: fn(crate::Div) -> crate::Div,
+) -> f32 {
+    probe_bounds(cx, move || {
+        crate::div()
+            .w(px(160.))
+            .child(
+                style(crate::div().debug_selector(|| "probe".into()))
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .child(text),
+            )
+            .into_any_element()
+    })
+    .size
+    .height
+    .0
+}
+
+/// `fixed_lines` keeps the same height whether the text is empty, shorter, or longer.
+#[gpui::test]
+fn fixed_lines_height_does_not_depend_on_content(cx: &mut TestAppContext) {
+    let empty = line_box_height(cx, "", |d| d.fixed_lines(2));
+    let short = line_box_height(cx, "Ready", |d| d.fixed_lines(2));
+    let long = line_box_height(cx, SENTENCE, |d| d.fixed_lines(2));
+    let ellipsized = line_box_height(cx, SENTENCE, |d| d.fixed_lines(2).text_ellipsis());
+    assert_eq!(empty, 36., "empty text reserves two lines");
+    assert_eq!(short, 36., "one line of text reserves two lines");
+    assert_eq!(long, 36., "wrapped text is clamped to two lines");
+    assert_eq!(ellipsized, 36., "ellipsized wrapped text keeps two lines");
+}
+
+#[gpui::test]
+fn dropdown_menu_trigger_toggles_cleanly(cx: &mut TestAppContext) {
+    struct Harness {
+        open: bool,
+        picked: Option<&'static str>,
+    }
+
+    impl Render for Harness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            crate::div()
+                .size_full()
+                .p(px(16.))
+                .child(
+                    crate::div()
+                        .debug_selector(|| "outside".into())
+                        .w(px(80.))
+                        .h(px(24.)),
+                )
+                .child(
+                    dropdown_menu("lang-dd", self.open)
+                        .trigger(
+                            crate::div()
+                                .debug_selector(|| "trigger".into())
+                                .child(
+                                    Button::new("lang-trigger")
+                                        .outline()
+                                        .label("English")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open = !this.open;
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .entry(MenuEntry::checkbox_item(
+                            "English",
+                            self.picked.is_none(),
+                            cx.listener(|this, _, _, cx| {
+                                this.picked = Some("en");
+                                cx.notify();
+                            }),
+                        ))
+                        .on_close(cx.listener(|this, _, _, cx| {
+                            this.open = false;
+                            cx.notify();
+                        })),
+                )
+        }
+    }
+
+    cx.update(init_components);
+    let (view, cx) = cx.add_window_view(|_, _| Harness {
+        open: false,
+        picked: None,
+    });
+    cx.run_until_parked();
+
+    let trigger_center = cx.debug_bounds("trigger").unwrap().center();
+    let outside_center = cx.debug_bounds("outside").unwrap().center();
+
+    // First click opens the menu.
+    cx.simulate_click(trigger_center, crate::Modifiers::none());
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |h, _| h.open), "trigger click should open menu");
+
+    // Second click on the same trigger closes it instead of closing and reopening.
+    cx.simulate_click(trigger_center, crate::Modifiers::none());
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |h, _| h.open), "second trigger click should close menu");
+
+    // Open again, then click outside to dismiss.
+    cx.simulate_click(trigger_center, crate::Modifiers::none());
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |h, _| h.open));
+    cx.simulate_click(outside_center, crate::Modifiers::none());
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |h, _| h.open), "outside click should dismiss menu");
+}
+
+/// `min_lines` reserves space for short text but still grows with longer text.
+#[gpui::test]
+fn min_lines_reserves_height_but_still_grows(cx: &mut TestAppContext) {
+    let short = line_box_height(cx, "Ready", |d| d.min_lines(2));
+    let long = line_box_height(cx, SENTENCE, |d| d.min_lines(2));
+    let plain = line_box_height(cx, "Ready", |d| d);
+    assert_eq!(plain, 18.);
+    assert_eq!(short, 36.);
+    assert!(long > 36., "{long}");
+}
+
 /// Text's min-content width is its widest word, as in CSS: next to a
 /// fixed-width sibling in a row that is short of room, it wraps.
 #[gpui::test]

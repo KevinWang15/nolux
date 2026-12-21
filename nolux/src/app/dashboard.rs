@@ -75,6 +75,7 @@ pub(super) struct Dashboard {
     pub(super) measured_body_height: Rc<Cell<Option<f32>>>,
     pub(super) applied_window_height: Option<f32>,
     pub(super) preview_eclipse: bool,
+    pub(super) language_menu_open: bool,
     pub(super) dial_visual: Option<f32>,
     pub(super) dial_last_frame: Option<Instant>,
     pub(super) ui_epoch: Instant,
@@ -188,6 +189,7 @@ impl Dashboard {
             measured_body_height: Rc::new(Cell::new(None)),
             applied_window_height: None,
             preview_eclipse: false,
+            language_menu_open: false,
             dial_visual: None,
             dial_last_frame: None,
             ui_epoch: Instant::now(),
@@ -276,6 +278,7 @@ impl Dashboard {
     }
 
     pub(super) fn hide_to_tray(&mut self, window: &mut Window) {
+        self.language_menu_open = false;
         platform::hide_window(window);
         self.notice = Notice::Hidden;
     }
@@ -364,9 +367,13 @@ impl Dashboard {
             Action::None => {}
         }
 
-        if self.state.is_active() && self.last_black_refresh.elapsed() >= BLACKOUT_REFRESH_INTERVAL {
-            self.refresh_blackout();
-            self.last_black_refresh = Instant::now();
+        if self.state.is_active() {
+            if self.last_black_refresh.elapsed() >= BLACKOUT_REFRESH_INTERVAL {
+                self.refresh_blackout();
+                self.last_black_refresh = Instant::now();
+            } else if let Some(blackout) = &mut self.blackout {
+                blackout.ensure_topmost();
+            }
         }
     }
 
@@ -399,6 +406,7 @@ impl Dashboard {
     // ---------------------------------------------------------------------------------------
 
     pub(super) fn enter_blackout(&mut self, reason: Notice) {
+        self.language_menu_open = false;
         if self.blackout.is_some() {
             return;
         }
@@ -438,7 +446,7 @@ impl Dashboard {
     }
 
     fn refresh_blackout(&mut self) {
-        let Some(blackout) = &self.blackout else {
+        let Some(blackout) = &mut self.blackout else {
             self.rebuild_blackout();
             return;
         };
@@ -653,6 +661,7 @@ impl Dashboard {
 
     /// Switches the UI language everywhere: dashboard, fonts, native window title, tray menu.
     pub(super) fn set_language(&mut self, locale: Locale, window: &mut Window, cx: &mut Context<Self>) {
+        self.language_menu_open = false;
         if locale == i18n::locale() {
             return;
         }

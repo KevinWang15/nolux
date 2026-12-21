@@ -8,7 +8,7 @@ This document is for the macOS agent taking over compilation, runtime verificati
 
 The codebase (`nolux`) has been refactored into a clean cross-platform architecture (`src/platform/windows/` and `src/platform/macos/`) sharing `src/state.rs`, `src/config.rs`, and the GPUI dashboard in `src/app/`, and rebranded to **Nolux** (`Nolux · 零光`) with the Total Eclipse icon (`assets/nolux.png`, `assets/nolux.ico`) and monochrome Menu Bar template glyph (`assets/nolux-menubar.png`).
 
-The UI is localized (English default, 简体中文, 日本語) via `src/i18n/`. Platform code never produces UI text: it returns typed `PlatformError`s (`src/platform/error.rs`) and enums, which the app (`src/app/notice.rs`, `src/app/labels.rs`) translates at render time. The checklist below quotes the **English** strings; switch language from the title-bar control to verify the others.
+The UI is localized (English default, 简体中文, 日本語) via `src/i18n/`. Platform code never produces UI text: it returns typed `PlatformError`s (`src/platform/error.rs`) and enums, which the app (`src/app/notice.rs`, `src/app/labels.rs`) translates at render time. The checklist below quotes the **English** strings; switch language from the title-bar language dropdown menu to verify the others.
 
 ### Already verified before handover
 - **Windows (`x86_64-pc-windows-gnu`):** `cargo clippy -- -D warnings`, unit tests, release build (`Nolux.exe`), and PE import checks all pass cleanly.
@@ -41,7 +41,7 @@ The UI is localized (English default, 简体中文, 日本語) via `src/i18n/`. 
 | `build.rs` | No-op on macOS (`CARGO_CFG_TARGET_OS != "windows"`) | Avoids Windows `.rc` compilation |
 | `assets/nolux.png` & `assets/nolux-menubar.png` | 512×512 transparent Total Eclipse app icon + 64×64 monochrome eclipse template glyph | Embedded into GPUI header & macOS `NSStatusItem` (`setTemplate(true)`) |
 | `src/platform/macos/mod.rs` | Facade: `PlatformSession`, `InputMonitor`, `TrayController`, `NSWindow` show/hide/minimized | `CGEventSource::seconds_since_last_event_type` (excludes `KeyUp`/`FlagsChanged` + 150 ms hysteresis + 450 ms post-blackout grace), `HasWindowHandle` -> `RawWindowHandle::AppKit` |
-| `src/platform/macos/blackout.rs` | Fullscreen 0-nit Metal EDR surfaces across all `NSScreen`s | `NoluxBlackoutWindow` (`NSWindow` subclass overriding `constrainFrameRect:toScreen:` + `canBecomeKeyWindow`), `NSScreenSaverWindowLevel`, `CAMetalLayer` (`RGBA16Float`, `wantsExtendedDynamicRangeContent = true`, `kCGColorSpaceExtendedLinearSRGB`), `MTLCommandQueue` clear to `(0,0,0,1)`, `CGDisplayHideCursor`/`ShowCursor`, local `NSEvent` wake monitor (swallows wake `KeyDown`) |
+| `src/platform/macos/blackout.rs` | Fullscreen 0-nit Metal EDR surfaces across all `NSScreen`s | `NoluxBlackoutWindow` (`NSWindow` subclass overriding `constrainFrameRect:toScreen:` + `canBecomeKeyWindow`), `CGShieldingWindowLevel()`, `CAMetalLayer` (`RGBA16Float`, `wantsExtendedDynamicRangeContent = true`, `kCGColorSpaceExtendedLinearSRGB`), `MTLCommandQueue` clear to `(0,0,0,1)`, `CGDisplayHideCursor`/`ShowCursor`, local `NSEvent` wake monitor (swallows wake `KeyDown`) |
 | `src/platform/macos/hotkey.rs` | Global `⌃⌘W` hotkey | Carbon `InstallEventHandler` + `RegisterEventHotKey` (`kVK_ANSI_W = 0x0D`, `cmdKey \| controlKey`, signature `NLUX`) |
 | `src/platform/macos/tray.rs` | Native macOS Menu Bar icon & dynamic menu (`gpui_macos` has no tray impl) | `NSStatusBar::systemStatusBar()`, `NSStatusItem` with `nolux-menubar.png` (`setTemplate(true)`), `NSMenu` (live status header + Show / Blackout `⌃⌘W` / dynamic Pause-Resume / Quit), `define_class!` `NoluxTrayTarget` |
 | `src/platform/macos/suppression.rs` | Keep-display-awake + display-sleep assertion monitor | IOKit `IOPMAssertionCreateWithName("PreventUserIdleDisplaySleep")` + background `IOPMCopyAssertionsByProcess` (skips own PID) |
@@ -90,7 +90,7 @@ Please test every item below on a real macOS machine (ideally Apple Silicon with
   - Click Menu Bar → **Show dashboard**: verify the window un-hides, comes to the front across Spaces, and activates properly.
 
 ### A2. Languages
-- [ ] Switch the title-bar language control to **中文** and **日本語**: verify the whole dashboard, the status bar notice, the custom-seconds input placeholder/suffix, the window title, and the Menu Bar menu items + status header all re-translate immediately.
+- [ ] Open the title-bar language dropdown menu and switch to **中文** and **日本語**: verify the whole dashboard, the status bar notice, the custom-seconds input placeholder/suffix, the window title, and the Menu Bar menu items + status header all re-translate immediately, and clicking the trigger button a second time toggles the menu closed cleanly.
 - [ ] Verify CJK text uses `PingFang SC` (中文) and `Hiragino Sans` (日本語) with correct regional glyphs, and the window auto-height still fits all content without clipping.
 - [ ] Quit and relaunch: verify the language persists (`language=zh|ja` in `nolux.ini`).
 

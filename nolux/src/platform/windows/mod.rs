@@ -504,6 +504,9 @@ unsafe extern "system" fn blackout_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if let Some(result) = blackout::handle_topmost_windowpos(message, lparam) {
+        return result;
+    }
     match message {
         WM_SETCURSOR => {
             SetCursor(None);

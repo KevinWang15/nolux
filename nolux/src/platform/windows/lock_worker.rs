@@ -1,4 +1,4 @@
-use super::blackout::{display_layout, register_blackout_class, Blackout};
+use super::blackout::{display_layout, handle_topmost_windowpos, register_blackout_class, Blackout};
 use super::session::{
     active_input_desktop_name, append_lock_log, attach_to_input_desktop, close_desktop_handle,
     current_session_id, current_thread_desktop_name, is_session_locked, is_token_ui_access,
@@ -197,7 +197,7 @@ pub fn run_lock_worker() -> i32 {
             prev_cursor = cur_pos;
         }
 
-        if let Some(active) = &blackout {
+        if let Some(active) = &mut blackout {
             let past_grace = past_wake_grace();
             let wake_from_wnd = WAKE_REQUESTED.swap(false, Ordering::Relaxed) && past_grace;
             if !past_grace {
@@ -235,7 +235,7 @@ pub fn run_lock_worker() -> i32 {
                 let new_layout = display_layout();
                 let mut needs_rebuild = new_layout != current_layout;
                 if !needs_rebuild {
-                    match active.refresh_topmost() {
+                    match active.refresh() {
                         Ok(()) => {}
                         Err(error) if error.kind == ErrorKind::BlackoutPresent => {
                             append_lock_log(&format!(
@@ -272,6 +272,8 @@ pub fn run_lock_worker() -> i32 {
                     }
                 }
                 last_black_refresh = Instant::now();
+            } else {
+                active.ensure_topmost();
             }
         } else {
             if input_changed || cursor_moved {
@@ -445,6 +447,9 @@ unsafe extern "system" fn lock_blackout_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if let Some(result) = handle_topmost_windowpos(message, lparam) {
+        return result;
+    }
     match message {
         WM_SETCURSOR => {
             SetCursor(None);

@@ -164,6 +164,25 @@ pub trait Styled: Sized {
         self.overflow_hidden()
     }
 
+    /// Reserves the height of at least `lines` lines of text (at the current font size and line
+    /// height), so the element does not shrink when its text wraps to fewer lines.
+    ///
+    /// Like other text styles this is inherited by descendant text.
+    fn min_lines(mut self, lines: usize) -> Self {
+        let text_style = self.text_style();
+        text_style.min_lines = Some(lines);
+        self
+    }
+
+    /// Gives text a fixed height of exactly `lines` lines, whatever the content: shorter text
+    /// reserves the remaining lines and longer text is clamped. Useful for text that changes
+    /// at runtime (status messages, translations) inside layouts that must not jump.
+    ///
+    /// Add [`Styled::text_ellipsis`] to mark clamped text with an ellipsis.
+    fn fixed_lines(self, lines: usize) -> Self {
+        self.line_clamp(lines).min_lines(lines)
+    }
+
     /// Sets the flex direction of the element to `column`.
     fn flex_col(mut self) -> Self {
         self.style().flex_direction = Some(FlexDirection::Column);

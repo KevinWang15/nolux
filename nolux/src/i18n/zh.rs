@@ -5,6 +5,7 @@ pub(super) static CATALOG: Catalog = Catalog {
     app_title: "Nolux · 零光",
     brand_subtitle: "零光",
     language_changed: "已切换为中文界面",
+    language_menu_label: "语言",
 
     // Durations & counts
     duration_s: "{s} 秒",

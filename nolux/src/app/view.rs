@@ -120,20 +120,40 @@ impl Dashboard {
         }
     }
 
-    fn render_language_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let current: SharedString = i18n::locale().code().into();
-        segmented_control("language-switcher", current)
+    /// Title-bar language picker: a compact button with a leading globe icon that opens a
+    /// dropdown menu of every locale in its native name with a check next to the active one.
+    fn render_language_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = i18n::locale();
+        let trigger = Button::new("language-menu-trigger")
+            .outline()
             .size(ComponentSize::Xs)
-            .items(
-                Locale::ALL
-                    .into_iter()
-                    .map(|locale| SegmentedItem::new(locale.code(), locale.native_name())),
-            )
-            .on_change(cx.listener(|this, code: &SharedString, window, cx| {
-                if let Some(locale) = Locale::parse(code) {
-                    this.set_language(locale, window, cx);
-                    cx.notify();
-                }
+            .leading_icon(LucideIcon::Globe)
+            .trailing_icon(LucideIcon::ChevronDown)
+            .label(current.native_name())
+            .selected(self.language_menu_open)
+            .tooltip_text(i18n::t().language_menu_label)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.language_menu_open = !this.language_menu_open;
+                cx.notify();
+            }));
+
+        dropdown_menu("language-menu", self.language_menu_open)
+            .min_width(px(148.))
+            .trigger(trigger)
+            .entry(MenuEntry::Label(i18n::t().language_menu_label.into()))
+            .entries(Locale::ALL.into_iter().map(|locale| {
+                MenuEntry::checkbox_item(
+                    locale.native_name(),
+                    locale == current,
+                    cx.listener(move |this, _, window, cx| {
+                        this.set_language(locale, window, cx);
+                        cx.notify();
+                    }),
+                )
+            }))
+            .on_close(cx.listener(|this, _, _, cx| {
+                this.language_menu_open = false;
+                cx.notify();
             }))
     }
 
@@ -182,7 +202,7 @@ impl Dashboard {
             .trailing(
                 h_stack()
                     .spacing(px(6.))
-                    .child(self.render_language_switcher(cx))
+                    .child(self.render_language_menu(cx))
                     .child(
                         badge(mode_badge_text)
                             .color(mode_badge_color)
@@ -242,7 +262,7 @@ impl Dashboard {
                     .flex()
                     .flex_col()
                     .px(px(18.))
-                    .py(px(14.))
+                    .py(px(12.))
                     .child(
                         div()
                             .flex()
@@ -258,7 +278,7 @@ impl Dashboard {
                                     .flex_col()
                                     .flex_1()
                                     .min_w_0()
-                                    .gap(px(4.))
+                                    .gap(px(3.))
                                     .child(
                                         h_stack()
                                             .spacing(px(6.))
@@ -289,14 +309,18 @@ impl Dashboard {
                                             .child(status.countdown.clone()),
                                     )
                                     .child(
+                                        // The reason changes with state, hover and locale; a fixed
+                                        // two-line box keeps the hero (and window) height stable.
                                         div()
                                             .text_size(px(12.5))
                                             .line_height(px(18.))
+                                            .fixed_lines(2)
+                                            .text_ellipsis()
                                             .text_color(theme.foreground.opacity(0.86))
                                             .child(reason),
                                     )
                                     .child(
-                                        h_stack().spacing(px(6.)).mt(px(2.)).child(
+                                        h_stack().spacing(px(6.)).mt(px(1.)).child(
                                             div()
                                                 .flex()
                                                 .flex_row()
@@ -325,6 +349,7 @@ impl Dashboard {
                                                     div()
                                                         .text_size(px(11.))
                                                         .text_color(theme.muted_foreground)
+                                                        .truncate()
                                                         .child(power_label),
                                                 ),
                                         ),
@@ -487,6 +512,8 @@ impl Dashboard {
                             div()
                                 .text_size(px(12.))
                                 .line_height(px(17.))
+                                .fixed_lines(2)
+                                .text_ellipsis()
                                 .text_color(theme.muted_foreground)
                                 .child(fill(t.mac_lock_note, &[("hotkey", &hotkey)])),
                         ),
@@ -502,7 +529,7 @@ impl Dashboard {
                 .border_1()
                 .border_color(emerald.opacity(0.24))
                 .px(px(18.))
-                .py(px(12.))
+                .py(px(10.))
                 .child(
                     h_stack()
                         .w_full()
@@ -545,6 +572,9 @@ impl Dashboard {
                                 .child(
                                     div()
                                         .text_size(px(12.))
+                                        .line_height(px(17.))
+                                        .fixed_lines(1)
+                                        .text_ellipsis()
                                         .text_color(theme.muted_foreground)
                                         .child(t.admin_mode_desc),
                                 ),
@@ -607,6 +637,8 @@ impl Dashboard {
                                 div()
                                     .text_size(px(11.5))
                                     .line_height(px(17.))
+                                    .fixed_lines(2)
+                                    .text_ellipsis()
                                     .text_color(theme.muted_foreground)
                                     .child(t.upgrade_desc),
                             ),
@@ -708,13 +740,13 @@ impl Dashboard {
             .divided()
             .child(
                 setting_row(t.pref_timeout_title)
-                    .py(px(7.))
+                    .py(px(6.))
                     .description(for_platform(t.pref_timeout_desc_win, t.pref_timeout_desc_mac))
                     .control(timeout_controls),
             )
             .child(
                 setting_row(t.pref_auto_title)
-                    .py(px(7.))
+                    .py(px(6.))
                     .description(for_platform(t.pref_auto_desc_win, t.pref_auto_desc_mac))
                     .control(
                         toggle("automatic-protection", !self.state.is_paused()).on_change(
@@ -727,7 +759,7 @@ impl Dashboard {
             )
             .child(
                 setting_row(t.pref_login_title)
-                    .py(px(7.))
+                    .py(px(6.))
                     .description(if platform::KIND == platform::PlatformKind::MacOs {
                         t.pref_login_desc_mac
                     } else if self.elevated {
@@ -747,7 +779,7 @@ impl Dashboard {
             rows = rows
                 .child(
                     setting_row(t.pref_lock_service_title)
-                        .py(px(7.))
+                        .py(px(6.))
                         .description(lock_service_description(&self.lock_service_status))
                         .control(
                             toggle(
@@ -762,7 +794,7 @@ impl Dashboard {
                 )
                 .child(
                     setting_row(t.pref_keep_display_title)
-                        .py(px(7.))
+                        .py(px(6.))
                         .description(t.pref_keep_display_desc)
                         .control(
                             toggle("keep-display-on-lock", self.config.keep_display_on_lock)
@@ -785,7 +817,7 @@ impl Dashboard {
                 div()
                     .w_full()
                     .px(px(18.))
-                    .py(px(9.))
+                    .py(px(8.))
                     .bg(theme.surface_muted.opacity(0.45))
                     .border_b_1()
                     .border_color(theme.border)

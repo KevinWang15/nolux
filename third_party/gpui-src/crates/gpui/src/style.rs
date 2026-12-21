@@ -542,6 +542,11 @@ pub struct TextStyle {
 
     /// The number of lines to display before truncating the text
     pub line_clamp: Option<usize>,
+
+    /// The minimum number of lines the text reserves height for, so the element keeps a stable
+    /// height while its content wraps to fewer lines (combine with `line_clamp` for a fixed
+    /// line count).
+    pub min_lines: Option<usize>,
 }
 
 impl Default for TextStyle {
@@ -563,6 +568,7 @@ impl Default for TextStyle {
             text_overflow: None,
             text_align: TextAlign::default(),
             line_clamp: None,
+            min_lines: None,
         }
     }
 }
