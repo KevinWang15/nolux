@@ -601,8 +601,8 @@ impl Dashboard {
                 self.output_report = blackout.report();
                 self.blackout = Some(blackout);
                 self.input.on_blackout_entered();
-                let (_, last_input) = self.input.peek_now_and_last_input();
-                self.state.mark_entered(last_input);
+                let (now, last_input) = self.input.peek_now_and_last_input();
+                self.state.mark_entered(now, last_input);
                 self.display_layout = display_layout();
                 self.blackout_rebuild_retries = 0;
                 self.last_black_refresh = Instant::now();
@@ -743,8 +743,8 @@ impl Dashboard {
                 self.output_report = blackout.report();
                 self.blackout = Some(blackout);
                 self.input.on_blackout_entered();
-                let (_, last_input) = self.input.peek_now_and_last_input();
-                self.state.mark_entered(last_input);
+                let (now, last_input) = self.input.peek_now_and_last_input();
+                self.state.mark_entered(now, last_input);
                 self.last_event = event;
                 self.last_black_refresh = Instant::now();
                 self.last_display_poll = Instant::now();

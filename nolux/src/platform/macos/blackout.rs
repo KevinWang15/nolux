@@ -20,13 +20,14 @@ use objc2_core_graphics::{
     kCGColorSpaceExtendedLinearSRGB, CGColorSpace, CGDisplayHideCursor, CGDisplayIsBuiltin,
     CGDisplayShowCursor, CGError, CGMainDisplayID,
 };
-use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSString};
+use objc2_foundation::{MainThreadMarker, NSRect, NSString};
 use objc2_metal::{
     MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
     MTLCreateSystemDefaultDevice, MTLDevice, MTLLoadAction, MTLPixelFormat,
     MTLRenderPassDescriptor, MTLStoreAction,
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
+use std::cell::Cell;
 use std::ptr::{null_mut, NonNull};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -156,7 +157,7 @@ impl BlackoutWindow {
     }
 }
 
-const WAKE_GRACE_MS: u64 = 450;
+const WAKE_GRACE_MS: u64 = crate::state::BLACKOUT_WAKE_GRACE_MS as u64;
 const CURSOR_WAKE_THRESHOLD_PT: f64 = 4.0;
 
 static WAKE_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -311,30 +312,38 @@ impl Blackout {
         WAKE_REQUESTED.store(false, Ordering::Release);
         ENTERED_MONOTONIC_MS.store(monotonic_ms(), Ordering::Release);
 
-        let origin_mouse: NSPoint = NSEvent::mouseLocation();
+        let origin_mouse = Cell::new(NSEvent::mouseLocation());
         let monitor_block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
             let now = monotonic_ms();
             let entered = ENTERED_MONOTONIC_MS.load(Ordering::Acquire);
-            if now.saturating_sub(entered) >= WAKE_GRACE_MS {
-                let ev = unsafe { event.as_ref() };
-                let should_wake = match ev.r#type() {
-                    NSEventType::MouseMoved => {
-                        let cur = NSEvent::mouseLocation();
-                        (cur.x - origin_mouse.x).abs() >= CURSOR_WAKE_THRESHOLD_PT
-                            || (cur.y - origin_mouse.y).abs() >= CURSOR_WAKE_THRESHOLD_PT
-                    }
-                    NSEventType::LeftMouseDown
-                    | NSEventType::RightMouseDown
-                    | NSEventType::OtherMouseDown
-                    | NSEventType::ScrollWheel
-                    | NSEventType::KeyDown => true,
-                    _ => false,
-                };
-                if should_wake {
-                    WAKE_REQUESTED.store(true, Ordering::Release);
-                    if ev.r#type() == NSEventType::KeyDown {
-                        return null_mut();
-                    }
+            let ev = unsafe { event.as_ref() };
+            if now.saturating_sub(entered) < WAKE_GRACE_MS {
+                if ev.r#type() == NSEventType::MouseMoved {
+                    origin_mouse.set(NSEvent::mouseLocation());
+                } else if ev.r#type() == NSEventType::KeyDown {
+                    return null_mut();
+                }
+                return event.as_ptr();
+            }
+
+            let base = origin_mouse.get();
+            let should_wake = match ev.r#type() {
+                NSEventType::MouseMoved => {
+                    let cur = NSEvent::mouseLocation();
+                    (cur.x - base.x).abs() >= CURSOR_WAKE_THRESHOLD_PT
+                        || (cur.y - base.y).abs() >= CURSOR_WAKE_THRESHOLD_PT
+                }
+                NSEventType::LeftMouseDown
+                | NSEventType::RightMouseDown
+                | NSEventType::OtherMouseDown
+                | NSEventType::ScrollWheel
+                | NSEventType::KeyDown => true,
+                _ => false,
+            };
+            if should_wake {
+                WAKE_REQUESTED.store(true, Ordering::Release);
+                if ev.r#type() == NSEventType::KeyDown {
+                    return null_mut();
                 }
             }
             event.as_ptr()
@@ -370,6 +379,10 @@ impl Blackout {
                 }
             }
         }
+
+        // Start the full 0.5s wake grace period once all blackout surfaces are on screen.
+        ENTERED_MONOTONIC_MS.store(monotonic_ms(), Ordering::Release);
+        WAKE_REQUESTED.store(false, Ordering::Release);
 
         Ok(Self {
             queue,

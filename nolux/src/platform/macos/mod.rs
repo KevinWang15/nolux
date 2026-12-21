@@ -29,9 +29,9 @@ pub const UI_FONT_FAMILY: &str = "PingFang SC";
 pub const MONO_FONT_FAMILY: &str = "Menlo";
 pub const DEFAULT_OUTPUT_REPORT: &str = "Metal EDR / 0 nit · 进入保护时逐显示器协商";
 
-/// Ignore key-release and residual hotkey events briefly right after entering blackout
-/// (especially after pressing `⌃⌘W` and releasing the keys).
-const POST_BLACKOUT_GRACE_MS: u64 = 450;
+/// Ignore accidental mouse/key movement and residual hotkey release events for 0.5s
+/// right after entering blackout.
+const POST_BLACKOUT_GRACE_MS: u64 = crate::state::BLACKOUT_WAKE_GRACE_MS as u64;
 
 pub struct PlatformSession {
     _wake_assertion: suppression::DisplayWakeAssertion,

@@ -37,7 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub const EXIT_CODE_DESKTOP_SWITCH: u32 = 2;
 
 const STARTUP_SETTLE_DELAY: Duration = Duration::from_secs(2);
-const WAKE_GRACE_MS: u64 = 300;
+const WAKE_GRACE_MS: u64 = crate::state::BLACKOUT_WAKE_GRACE_MS as u64;
 const CURSOR_WAKE_THRESHOLD_PX: i32 = 4;
 
 static WAKE_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -199,7 +199,16 @@ pub fn run_lock_worker() -> i32 {
 
         if let Some(active) = &blackout {
             let past_grace = past_wake_grace();
-            let wake_from_wnd = WAKE_REQUESTED.swap(false, Ordering::Relaxed);
+            let wake_from_wnd = WAKE_REQUESTED.swap(false, Ordering::Relaxed) && past_grace;
+            if !past_grace {
+                // Absorb any residual mouse/keyboard activity during the 0.5s post-entry grace
+                // window so it never triggers an immediate or delayed wake when grace expires.
+                if last_input.is_some() {
+                    blackout_last_input = last_input;
+                }
+                BLACKOUT_CURSOR_X.store(cur_pos.x, Ordering::Relaxed);
+                BLACKOUT_CURSOR_Y.store(cur_pos.y, Ordering::Relaxed);
+            }
             let wake_from_input = past_grace
                 && match (last_input, blackout_last_input) {
                     (Some(cur), Some(base)) => cur != base,
@@ -324,15 +333,27 @@ struct LockBlackoutSession {
 }
 
 fn enter_lock_blackout(started_at: &Instant) -> Result<LockBlackoutSession, String> {
-    let pos = cursor_pos();
-    BLACKOUT_CURSOR_X.store(pos.x, Ordering::Relaxed);
-    BLACKOUT_CURSOR_Y.store(pos.y, Ordering::Relaxed);
-    let elapsed = started_at.elapsed().as_millis() as u64;
-    WORKER_ELAPSED_MS.store(elapsed, Ordering::Relaxed);
-    WAKE_GRACE_UNTIL_MS.store(elapsed.saturating_add(WAKE_GRACE_MS), Ordering::Relaxed);
+    let init_elapsed = started_at.elapsed().as_millis() as u64;
+    WORKER_ELAPSED_MS.store(init_elapsed, Ordering::Relaxed);
+    WAKE_GRACE_UNTIL_MS.store(
+        init_elapsed.saturating_add(WAKE_GRACE_MS),
+        Ordering::Relaxed,
+    );
     WAKE_REQUESTED.store(false, Ordering::Relaxed);
 
     let blackout = Blackout::new()?;
+    // Start the full 0.5s grace window AFTER the black surfaces are actually shown.
+    let pos = cursor_pos();
+    BLACKOUT_CURSOR_X.store(pos.x, Ordering::Relaxed);
+    BLACKOUT_CURSOR_Y.store(pos.y, Ordering::Relaxed);
+    let shown_elapsed = started_at.elapsed().as_millis() as u64;
+    WORKER_ELAPSED_MS.store(shown_elapsed, Ordering::Relaxed);
+    WAKE_GRACE_UNTIL_MS.store(
+        shown_elapsed.saturating_add(WAKE_GRACE_MS),
+        Ordering::Relaxed,
+    );
+    WAKE_REQUESTED.store(false, Ordering::Relaxed);
+
     let (_, last_input) = input_snapshot();
     let layout = display_layout();
     Ok(LockBlackoutSession {

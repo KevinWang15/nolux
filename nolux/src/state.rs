@@ -1,6 +1,9 @@
 //! Pure timing and suppression state machine, shared across Windows and macOS.
 
 pub const DEFAULT_TIMEOUT_MS: u32 = 180_000;
+/// Grace period after entering blackout during which accidental mouse/keyboard
+/// activity is absorbed without waking the screen.
+pub const BLACKOUT_WAKE_GRACE_MS: u32 = 500;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InputKind {
@@ -59,6 +62,7 @@ pub struct SaverState {
     initialized: bool,
     previous_last_input: u32,
     baseline_tick: u32,
+    entered_tick: u32,
 }
 
 impl SaverState {
@@ -70,6 +74,7 @@ impl SaverState {
             initialized: false,
             previous_last_input: 0,
             baseline_tick: 0,
+            entered_tick: 0,
         }
     }
 
@@ -93,10 +98,12 @@ impl SaverState {
         self.paused = paused;
     }
 
-    /// Call after the blackout surfaces have actually been created.
-    pub fn mark_entered(&mut self, current_last_input: u32) {
+    /// Call after the blackout surfaces have actually been created so the
+    /// post-entry wake grace window starts once the screen is black.
+    pub fn mark_entered(&mut self, current_now: u32, current_last_input: u32) {
         self.active = true;
         self.previous_last_input = current_last_input;
+        self.entered_tick = current_now;
         self.initialized = true;
     }
 
@@ -141,6 +148,9 @@ impl SaverState {
         if input_changed {
             self.baseline_tick = last_input;
             if self.active {
+                if now.wrapping_sub(self.entered_tick) < BLACKOUT_WAKE_GRACE_MS {
+                    return (Action::None, None);
+                }
                 self.active = false;
                 return (Action::ExitBlackout, Some(input_kind.reason()));
             }
@@ -154,6 +164,7 @@ impl SaverState {
         let idle_ms = self.effective_idle_ms(now, last_input);
         if !self.paused && suppression == Suppression::None && idle_ms >= self.timeout_ms {
             self.active = true;
+            self.entered_tick = now;
             return (Action::EnterBlackout, None);
         }
         (Action::None, None)
@@ -216,16 +227,56 @@ mod tests {
     }
 
     #[test]
-    fn input_exits_blackout_and_resets() {
+    fn input_exits_blackout_after_grace_and_resets() {
         let mut s = SaverState::new(1_000);
         s.tick(0, 0, Suppression::None, InputKind::Unknown);
         assert_eq!(
             s.tick(1_001, 0, Suppression::None, InputKind::Unknown).0,
             Action::EnterBlackout
         );
-        let (action, reason) = s.tick(1_100, 1_050, Suppression::None, InputKind::Keyboard);
+        // Accidental mouse movement 200ms after blackout is absorbed during the 0.5s grace window.
+        assert_eq!(
+            s.tick(1_200, 1_180, Suppression::None, InputKind::MouseMove).0,
+            Action::None
+        );
+        assert!(s.is_active());
+        // Still inside grace window at +499ms.
+        assert_eq!(
+            s.tick(1_500, 1_490, Suppression::None, InputKind::MouseMove).0,
+            Action::None
+        );
+        assert!(s.is_active());
+        // Once grace expires without NEW activity, earlier absorbed jitter must NOT trigger exit.
+        assert_eq!(
+            s.tick(1_501, 1_490, Suppression::None, InputKind::Unknown).0,
+            Action::None
+        );
+        assert!(s.is_active());
+        // Fresh input at or after +500ms exits cleanly.
+        let (action, reason) = s.tick(1_550, 1_520, Suppression::None, InputKind::Keyboard);
         assert_eq!(action, Action::ExitBlackout);
         assert_eq!(reason, Some("键盘活动：倒计时已重置"));
+        assert!(!s.is_active());
+    }
+
+    #[test]
+    fn post_blackout_grace_handles_u32_wraparound() {
+        let mut s = SaverState::new(1_000);
+        let enter_now = u32::MAX - 200;
+        s.mark_entered(enter_now, enter_now);
+        // 300ms later (wrapped past u32::MAX): still inside 500ms grace.
+        let during = enter_now.wrapping_add(300);
+        assert_eq!(
+            s.tick(during, during, Suppression::None, InputKind::MouseMove).0,
+            Action::None
+        );
+        assert!(s.is_active());
+        // 500ms later: fresh input exits cleanly.
+        let after = enter_now.wrapping_add(BLACKOUT_WAKE_GRACE_MS);
+        assert_eq!(
+            s.tick(after, after, Suppression::None, InputKind::MouseMove).0,
+            Action::ExitBlackout
+        );
         assert!(!s.is_active());
     }
 
