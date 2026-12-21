@@ -17,6 +17,24 @@ use std::sync::Arc;
 
 const REVEAL_NOTIFICATION: &str = "com.nolux.reveal";
 
+static SIGNAL_SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn handle_termination_signal(_sig: libc::c_int) {
+    SIGNAL_SHUTDOWN.store(true, Ordering::Release);
+}
+
+fn install_signal_handlers() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = handle_termination_signal as *const () as usize;
+        libc::sigemptyset(&mut sa.sa_mask);
+        sa.sa_flags = 0;
+        libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
+        libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
+    });
+}
+
 fn lock_file_path() -> PathBuf {
     if let Some(home) = std::env::var_os("HOME") {
         let dir = PathBuf::from(home).join("Library").join("Caches");
@@ -49,6 +67,8 @@ impl InstanceGuard {
             return None;
         }
 
+        install_signal_handlers();
+
         let reveal_requested = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&reveal_requested);
         let observer = unsafe {
@@ -72,7 +92,7 @@ impl InstanceGuard {
     }
 
     pub fn is_shutdown_requested(&self) -> bool {
-        false
+        SIGNAL_SHUTDOWN.load(Ordering::Acquire)
     }
 }
 

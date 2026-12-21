@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 gpui = { path = "../third_party/gpui-src/crates/gpui", default-features = false, features = ["components"] }
-gpui_platform = { path = "../third_party/gpui-src/crates/gpui_platform", default-features = false }
+gpui_platform = { path = "../third_party/gpui-src/crates/gpui_platform", default-features = false, features = ["font-kit"] }
 raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -80,10 +80,12 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
     "std",
     "CGColorSpace",
     "CGDirectDisplay",
+    "CGDisplayConfiguration",
     "CGError",
     "CGEventSource",
     "CGEventTypes",
     "CGRemoteOperation",
+    "libc",
     "objc2",
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
@@ -91,6 +93,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "block2",
     "NSArray",
     "NSData",
+    "NSDictionary",
     "NSDistributedNotificationCenter",
     "NSGeometry",
     "NSNotification",
