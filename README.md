@@ -79,7 +79,7 @@ language=en
 │   │   └── platform/
 │   │       ├── windows/       # DXGI HDR10, input hooks, LocalSystem lock service, power policy, tray
 │   │       └── macos/         # Metal EDR, DisplayServices, Carbon ⌃⌘W hotkey, IOKit, NSStatusItem
-│   ├── assets/                # App icons (PNG/ICO) and macOS Menu Bar template glyph
+│   ├── assets/                # App icons (SVG/PNG/ICO) and macOS Menu Bar template glyph
 │   ├── tools/                 # Packaging, icon generation, and PE manifest verification
 │   └── MACOS_HANDOVER.md      # macOS runtime and EDR verification checklist
 └── third_party/

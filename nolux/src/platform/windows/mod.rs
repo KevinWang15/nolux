@@ -177,7 +177,7 @@ pub struct TrayController {
 
 impl TrayController {
     pub fn install(cx: &App, paused: bool) -> PlatformResult<Self> {
-        let icon = TrayIconData::from_image_bytes(include_bytes!("../../../assets/nolux.png"))
+        let icon = TrayIconData::from_image_bytes(include_bytes!("../../../assets/nolux-tray.png"))
             .map_err(PlatformError::wrap(ErrorKind::TrayInit))?;
         cx.set_tray_icon(TrayIconOptions {
             icon,

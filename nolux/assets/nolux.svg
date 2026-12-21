@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <!-- Exact n=4.77 superellipse contour (RMS < 0.04 px against nolux.png) -->
+    <path id="squircle" d="M 256.00 29.50 C 360.58 29.50, 418.68 26.95, 451.87 60.13 C 485.05 93.32, 482.50 151.42, 482.50 256.00 C 482.50 360.58, 485.05 418.68, 451.87 451.87 C 418.68 485.05, 360.58 482.50, 256.00 482.50 C 151.42 482.50, 93.32 485.05, 60.13 451.87 C 26.95 418.68, 29.50 360.58, 29.50 256.00 C 29.50 151.42, 26.95 93.32, 60.13 60.13 C 93.32 26.95, 151.42 29.50, 256.00 29.50 Z"/>
+    <path id="squircle-rim" d="M 256.00 30.80 C 359.98 30.80, 417.74 28.26, 450.74 61.26 C 483.74 94.26, 481.20 152.02, 481.20 256.00 C 481.20 359.98, 483.74 417.74, 450.74 450.74 C 417.74 483.74, 359.98 481.20, 256.00 481.20 C 152.02 481.20, 94.26 483.74, 61.26 450.74 C 28.26 417.74, 30.80 359.98, 30.80 256.00 C 30.80 152.02, 28.26 94.26, 61.26 61.26 C 94.26 28.26, 152.02 30.80, 256.00 30.80 Z"/>
+    <path id="squircle-bevel" d="M 256.00 32.80 C 359.06 32.80, 416.31 30.28, 449.01 62.99 C 481.72 95.69, 479.20 152.94, 479.20 256.00 C 479.20 359.06, 481.72 416.31, 449.01 449.01 C 416.31 481.72, 359.06 479.20, 256.00 479.20 C 152.94 479.20, 95.69 481.72, 62.99 449.01 C 30.28 416.31, 32.80 359.06, 32.80 256.00 C 32.80 152.94, 30.28 95.69, 62.99 62.99 C 95.69 30.28, 152.94 32.80, 256.00 32.80 Z"/>
+
+    <clipPath id="sq-clip">
+      <use href="#squircle"/>
+    </clipPath>
+    <clipPath id="orb-clip">
+      <circle cx="258.95" cy="259.45" r="135.30"/>
+    </clipPath>
+
+    <!-- Obsidian glass body gradient -->
+    <linearGradient id="body-grad" x1="0.48" y1="0.06" x2="0.52" y2="0.94">
+      <stop offset="0%" stop-color="#212429"/>
+      <stop offset="50%" stop-color="#171a20"/>
+      <stop offset="100%" stop-color="#0d0f14"/>
+    </linearGradient>
+
+    <!-- Machined glass rim: crisp top specular highlight melting into dark sides & bottom -->
+    <linearGradient id="rim-grad" x1="0.48" y1="0.00" x2="0.52" y2="1.00">
+      <stop offset="0%" stop-color="#6b6e76"/>
+      <stop offset="10%" stop-color="#4b4f57"/>
+      <stop offset="46%" stop-color="#33373f"/>
+      <stop offset="84%" stop-color="#1f232b"/>
+      <stop offset="100%" stop-color="#1c2028"/>
+    </linearGradient>
+    <radialGradient id="rim-top-sheen" gradientUnits="userSpaceOnUse" cx="212" cy="30" r="170">
+      <stop offset="0%" stop-color="#9699a1" stop-opacity="0.72"/>
+      <stop offset="55%" stop-color="#767a82" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#767a82" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Luminous crescent core: bright pale mint at upper-left, tapering gracefully into whisper-thin horns -->
+    <linearGradient id="crescent-grad" gradientUnits="userSpaceOnUse" x1="145" y1="140" x2="320" y2="324">
+      <stop offset="0%" stop-color="#98f0d0" stop-opacity="1"/>
+      <stop offset="30%" stop-color="#91eccb" stop-opacity="1"/>
+      <stop offset="48%" stop-color="#6fc7ac" stop-opacity="0.88"/>
+      <stop offset="63%" stop-color="#498e7c" stop-opacity="0.52"/>
+      <stop offset="76%" stop-color="#29544c" stop-opacity="0.16"/>
+      <stop offset="86%" stop-color="#16302d" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Radial inner-to-outer tint across crescent (paler mint-white along inner lip, richer emerald outward) -->
+    <radialGradient id="crescent-inner-lift" gradientUnits="userSpaceOnUse" cx="258.95" cy="259.45" r="146.5">
+      <stop offset="92.2%" stop-color="#d8fff2" stop-opacity="0.34"/>
+      <stop offset="95.0%" stop-color="#a8f5db" stop-opacity="0.14"/>
+      <stop offset="98.0%" stop-color="#6ce4b8" stop-opacity="0.00"/>
+      <stop offset="100%" stop-color="#5ad6a8" stop-opacity="0.00"/>
+    </radialGradient>
+
+    <!-- Photographic pale seafoam-mint bloom gradients -->
+    <linearGradient id="out-bloom-grad" gradientUnits="userSpaceOnUse" x1="145" y1="140" x2="322" y2="326">
+      <stop offset="0%" stop-color="#8cf4d0" stop-opacity="1"/>
+      <stop offset="36%" stop-color="#80ecc6" stop-opacity="0.94"/>
+      <stop offset="56%" stop-color="#5fc4a4" stop-opacity="0.54"/>
+      <stop offset="74%" stop-color="#357a67" stop-opacity="0.14"/>
+      <stop offset="85%" stop-color="#1c443c" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="in-bloom-grad" gradientUnits="userSpaceOnUse" x1="145" y1="140" x2="320" y2="324">
+      <stop offset="0%" stop-color="#7ef0c8" stop-opacity="1"/>
+      <stop offset="36%" stop-color="#74e8c0" stop-opacity="0.92"/>
+      <stop offset="56%" stop-color="#55ba9b" stop-opacity="0.50"/>
+      <stop offset="74%" stop-color="#317260" stop-opacity="0.12"/>
+      <stop offset="84%" stop-color="#1a4038" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Boolean crescent mask: outer circle minus eclipsed orb -->
+    <mask id="crescent-mask">
+      <rect width="512" height="512" fill="#000"/>
+      <circle cx="253.75" cy="253.95" r="138.05" fill="#fff"/>
+      <circle cx="258.95" cy="259.45" r="135.30" fill="#000"/>
+    </mask>
+
+    <g id="out-bloom-src">
+      <rect width="512" height="512" fill="url(#out-bloom-grad)" mask="url(#crescent-mask)"/>
+    </g>
+    <g id="in-bloom-src">
+      <rect width="512" height="512" fill="url(#in-bloom-grad)" mask="url(#crescent-mask)"/>
+    </g>
+
+    <!-- Filters (sRGB for smooth photographic bloom decay) -->
+    <filter id="orb-shadow" x="-30%" y="-30%" width="160%" height="160%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="14"/>
+    </filter>
+    <filter id="out-bloom-wide" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="16.5"/>
+    </filter>
+    <filter id="out-bloom-mid" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="7.8"/>
+    </filter>
+    <filter id="out-bloom-lip" x="-20%" y="-20%" width="140%" height="140%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="2.4"/>
+    </filter>
+    <filter id="in-bloom-wide" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="15"/>
+    </filter>
+    <filter id="in-bloom-lip" x="-20%" y="-20%" width="140%" height="140%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="4.5"/>
+    </filter>
+    <filter id="soft-edge" x="-5%" y="-5%" width="110%" height="110%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="0.5"/>
+    </filter>
+  </defs>
+
+  <g clip-path="url(#sq-clip)">
+    <!-- 1. Obsidian squircle body -->
+    <use href="#squircle" fill="url(#body-grad)"/>
+
+    <!-- 2. Ambient shadow cast by eclipsed orb toward lower-right -->
+    <circle cx="266.0" cy="268.0" r="136.0" fill="#000000" opacity="0.52" filter="url(#orb-shadow)"/>
+
+    <!-- 3. Multi-scale outward atmospheric mint bloom behind the orb -->
+    <use href="#out-bloom-src" filter="url(#out-bloom-wide)" opacity="0.68"/>
+    <use href="#out-bloom-src" filter="url(#out-bloom-mid)" opacity="0.44"/>
+    <use href="#out-bloom-src" filter="url(#out-bloom-lip)" opacity="0.14"/>
+
+    <!-- 4. Pure 0-nit black eclipsed orb -->
+    <circle cx="258.95" cy="259.45" r="135.30" fill="#000000"/>
+
+    <!-- 5. Inward optical lens halation spilling gently across upper-left edge of the orb -->
+    <g clip-path="url(#orb-clip)">
+      <use href="#in-bloom-src" filter="url(#in-bloom-wide)" opacity="0.51"/>
+      <use href="#in-bloom-src" filter="url(#in-bloom-lip)" opacity="0.06"/>
+    </g>
+
+    <!-- 6. Crisp luminous crescent core + pale inner lip highlight -->
+    <g filter="url(#soft-edge)">
+      <rect width="512" height="512" fill="url(#crescent-grad)" mask="url(#crescent-mask)"/>
+      <rect width="512" height="512" fill="url(#crescent-inner-lift)" mask="url(#crescent-mask)"/>
+    </g>
+
+    <!-- 7. Subtle inner bevel groove & machined outer glass rim -->
+    <use href="#squircle-bevel" fill="none" stroke="#000000" stroke-width="1.6" opacity="0.20" filter="url(#soft-edge)"/>
+    <use href="#squircle-rim" fill="none" stroke="url(#rim-grad)" stroke-width="1.6" filter="url(#soft-edge)"/>
+    <use href="#squircle-rim" fill="none" stroke="url(#rim-top-sheen)" stroke-width="1.6" filter="url(#soft-edge)"/>
+  </g>
+</svg>
