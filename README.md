@@ -5,7 +5,8 @@
 <h1 align="center">Nolux · 零光</h1>
 
 <p align="center">
-  A 0-nit HDR / EDR OLED screensaver for Windows and macOS, written in Rust with <a href="https://github.com/KevinWang15/gpui">GPUI</a>.
+  A 0-nit HDR / EDR OLED screensaver for Windows and macOS, written in Rust with <a href="https://github.com/KevinWang15/gpui">GPUI</a>.<br/>
+  <a href="https://github.com/KevinWang15/nolux/releases/latest">Download latest release</a> (Windows x64 &middot; macOS Universal, signed &amp; notarized)
 </p>
 
 OLED and Mini-LED displays keep glowing behind standard SDR black windows on an HDR desktop, while deep monitor sleep drops HDMI/DisplayPort links and disrupts multi-monitor layouts, audio devices, and KVM switches. Nolux keeps the display signal alive while driving every connected screen to protocol-level 0-nit black, then wakes on input.

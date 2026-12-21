@@ -1,6 +1,6 @@
 [package]
 name = "nolux"
-version = "3.0.0"
+version = "1.0.0"
 edition = "2021"
 description = "Nolux — a cross-platform GPUI 0-nit HDR OLED screensaver for Windows and macOS"
 license = "MIT"

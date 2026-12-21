@@ -1,5 +1,6 @@
 """Package the release executable and reproducible Rust/GPUI source tree for Nolux."""
 from pathlib import Path
+import re
 import shutil
 import zipfile
 
@@ -9,6 +10,12 @@ gpui = workspace / "third_party" / "gpui-src"
 dist = root / "dist"
 dist.mkdir(exist_ok=True)
 
+match = re.search(r'^version\s*=\s*"([^"]+)"', (root / "Cargo.toml").read_text(), re.MULTILINE)
+if not match:
+    raise SystemExit("Could not read version from Cargo.toml")
+version = match.group(1)
+tag = f"Nolux-v{version}"
+
 exe_candidates = [
     root / "target" / "x86_64-pc-windows-gnu" / "release" / "Nolux.exe",
     root / "target" / "release" / "Nolux.exe",
@@ -17,7 +24,7 @@ exe_src = next((p for p in exe_candidates if p.exists()), None)
 if exe_src is None:
     raise SystemExit("Nolux.exe release binary not found; run cargo build --release first")
 
-exe_out = dist / "Nolux-v3.0-windows.exe"
+exe_out = dist / f"{tag}-windows.exe"
 shutil.copy2(exe_src, exe_out)
 
 files = [
@@ -36,14 +43,14 @@ fork_files = sorted(
     if path.is_file() and not {".git", "target"}.intersection(path.parts)
 )
 
-archive_path = dist / "Nolux-v3.0-source.zip"
+archive_path = dist / f"{tag}-source.zip"
 with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
     for path in files:
-        archive.write(path, Path("Nolux-v3.0/nolux") / path.relative_to(root))
+        archive.write(path, Path(f"{tag}/nolux") / path.relative_to(root))
     for path in fork_files:
         archive.write(
             path,
-            Path("Nolux-v3.0/third_party/gpui-src") / path.relative_to(gpui),
+            Path(f"{tag}/third_party/gpui-src") / path.relative_to(gpui),
         )
 
 print(f"Packaged {len(files)} app files and {len(fork_files)} GPUI fork files")

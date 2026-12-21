@@ -219,15 +219,15 @@ jobs:
           cat > release-notes.md <<EOF
           ## Nolux ${VERSION}
 
-          True 0-nit HDR / EDR OLED screensaver for Windows and macOS — built with Rust, Direct3D 11 / DXGI HDR10, Apple Metal EDR, and GPUI.
+          A 0-nit HDR / EDR OLED screensaver for Windows and macOS, written in Rust with GPUI.
 
           ### Downloads
 
           - **macOS (Universal — Apple Silicon & Intel, Developer ID signed & Apple notarized):**
             - \`Nolux-${VERSION}-macos-universal.dmg\` — open the DMG and drag **Nolux.app** to **Applications**.
-            - \`Nolux-${VERSION}-macos-universal.zip\` — standalone signed & stapled app bundle archive.
-          - **Windows (x64, zero-UAC Standard Mode with optional permanent Admin Mode):**
-            - \`Nolux-${VERSION}-windows-x64.exe\` — standalone portable executable.
+            - \`Nolux-${VERSION}-macos-universal.zip\` — standalone signed and stapled app bundle.
+          - **Windows (x64):**
+            - \`Nolux-${VERSION}-windows-x64.exe\` — standalone portable executable (Standard mode by default, optional Admin mode for \`Win+L\` lock-screen protection).
           - **Checksums:** \`SHA256SUMS.txt\`
           EOF
 

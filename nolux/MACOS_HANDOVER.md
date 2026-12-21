@@ -1,4 +1,4 @@
-# Nolux v3.0 — macOS Testing & Verification Handover
+# Nolux — macOS Testing & Verification Handover
 
 This document is for the macOS agent taking over compilation, runtime verification, visual/HDR testing, and polish on an actual macOS machine.
 
