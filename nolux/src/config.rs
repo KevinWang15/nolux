@@ -1,6 +1,21 @@
 use crate::state::DEFAULT_TIMEOUT_MS;
 use std::path::PathBuf;
 
+pub const MIN_TIMEOUT_SECONDS: u32 = 1;
+pub const MAX_TIMEOUT_SECONDS: u32 = 86_400;
+
+/// Parses a positive integer timeout in seconds within [`MIN_TIMEOUT_SECONDS`]..=[`MAX_TIMEOUT_SECONDS`].
+pub fn parse_timeout_seconds(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let seconds = trimmed.parse::<u32>().ok()?;
+    (MIN_TIMEOUT_SECONDS..=MAX_TIMEOUT_SECONDS)
+        .contains(&seconds)
+        .then_some(seconds)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Config {
     pub timeout_ms: u32,
@@ -91,11 +106,8 @@ pub fn parse_config(text: &str) -> ParsedConfig {
     for raw_line in text.lines() {
         let line = raw_line.trim();
         if let Some(value) = line.strip_prefix("timeout_seconds=") {
-            if let Ok(seconds) = value.trim().parse::<u32>() {
-                let ms = seconds.saturating_mul(1_000);
-                if (1_000..=86_400_000).contains(&ms) {
-                    parsed.timeout_ms = ms;
-                }
+            if let Some(seconds) = parse_timeout_seconds(value) {
+                parsed.timeout_ms = seconds.saturating_mul(1_000);
             }
         } else if let Some(value) = line.strip_prefix("paused=") {
             if let Some(flag) = parse_bool(value) {
@@ -117,7 +129,7 @@ pub fn parse_config(text: &str) -> ParsedConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_config;
+    use super::{parse_config, parse_timeout_seconds};
     use crate::state::DEFAULT_TIMEOUT_MS;
 
     #[test]
@@ -138,5 +150,20 @@ mod tests {
         assert!(parsed.paused);
         assert!(parsed.admin_mode);
         assert!(!parsed.keep_display_on_lock);
+    }
+
+    #[test]
+    fn parses_custom_timeout_seconds_and_rejects_out_of_range() {
+        assert_eq!(parse_timeout_seconds("1"), Some(1));
+        assert_eq!(parse_timeout_seconds(" 45 "), Some(45));
+        assert_eq!(parse_timeout_seconds("0090"), Some(90));
+        assert_eq!(parse_timeout_seconds("86400"), Some(86_400));
+        assert_eq!(parse_timeout_seconds(""), None);
+        assert_eq!(parse_timeout_seconds("0"), None);
+        assert_eq!(parse_timeout_seconds("-10"), None);
+        assert_eq!(parse_timeout_seconds("+30"), None);
+        assert_eq!(parse_timeout_seconds("12.5"), None);
+        assert_eq!(parse_timeout_seconds("86401"), None);
+        assert_eq!(parse_timeout_seconds("abc"), None);
     }
 }

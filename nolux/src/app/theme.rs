@@ -43,10 +43,24 @@ pub(super) fn dashboard_theme() -> Theme {
 pub(super) fn format_timeout_label(seconds: u32) -> String {
     if seconds < 60 {
         format!("{seconds} 秒")
-    } else if seconds.is_multiple_of(60) {
-        format!("{} 分钟", seconds / 60)
+    } else if seconds < 3_600 {
+        let mins = seconds / 60;
+        let secs = seconds % 60;
+        if secs == 0 {
+            format!("{mins} 分钟")
+        } else {
+            format!("{mins} 分 {secs} 秒")
+        }
     } else {
-        format!("{} 分 {} 秒", seconds / 60, seconds % 60)
+        let hours = seconds / 3_600;
+        let mins = (seconds % 3_600) / 60;
+        let secs = seconds % 60;
+        match (mins, secs) {
+            (0, 0) => format!("{hours} 小时"),
+            (m, 0) => format!("{hours} 小时 {m} 分"),
+            (0, s) => format!("{hours} 小时 {s} 秒"),
+            (m, s) => format!("{hours} 小时 {m} 分 {s} 秒"),
+        }
     }
 }
 
@@ -60,5 +74,9 @@ mod tests {
         assert_eq!(format_timeout_label(60), "1 分钟");
         assert_eq!(format_timeout_label(90), "1 分 30 秒");
         assert_eq!(format_timeout_label(300), "5 分钟");
+        assert_eq!(format_timeout_label(3_600), "1 小时");
+        assert_eq!(format_timeout_label(5_400), "1 小时 30 分");
+        assert_eq!(format_timeout_label(3_605), "1 小时 5 秒");
+        assert_eq!(format_timeout_label(3_665), "1 小时 1 分 5 秒");
     }
 }

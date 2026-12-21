@@ -169,7 +169,16 @@ impl SaverState {
 pub fn format_countdown(remaining_ms: u32) -> String {
     // Round up so a newly reset three-minute timer displays 03:00, not 02:59.
     let total_seconds = remaining_ms.saturating_add(999) / 1_000;
-    format!("{:02}:{:02}", total_seconds / 60, total_seconds % 60)
+    if total_seconds >= 3_600 {
+        format!(
+            "{:02}:{:02}:{:02}",
+            total_seconds / 3_600,
+            (total_seconds % 3_600) / 60,
+            total_seconds % 60,
+        )
+    } else {
+        format!("{:02}:{:02}", total_seconds / 60, total_seconds % 60)
+    }
 }
 
 #[cfg(test)]
@@ -182,6 +191,8 @@ mod tests {
         assert_eq!(format_countdown(179_001), "03:00");
         assert_eq!(format_countdown(179_000), "02:59");
         assert_eq!(format_countdown(0), "00:00");
+        assert_eq!(format_countdown(3_600_000), "01:00:00");
+        assert_eq!(format_countdown(3_665_000), "01:01:05");
     }
 
     #[test]

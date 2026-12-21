@@ -2,7 +2,7 @@ mod theme;
 mod view;
 
 use self::theme::{dashboard_theme, format_timeout_label, ACCENT_AMBER, ACCENT_EMERALD};
-use crate::config::Config;
+use crate::config::{parse_timeout_seconds, Config, MAX_TIMEOUT_SECONDS, MIN_TIMEOUT_SECONDS};
 use crate::platform::{
     self, autostart, display_layout, AutostartMode, Blackout, DowngradeResult, InputMonitor,
     InstanceGuard, LaunchOptions, LockServiceStatus, PlatformSession, PowerQueryStatus,
@@ -11,7 +11,7 @@ use crate::platform::{
 use crate::state::{format_countdown, Action, SaverState, Suppression};
 use gpui::components::{
     init_components, BadgeColor, ButtonVariant, ComponentSize, ConfirmButtonEvent,
-    ConfirmButtonState, StatusTone, Theme,
+    ConfirmButtonState, InputEvent, InputState, StatusTone, Theme,
 };
 use gpui::icons::{LucideAssetSource, LucideIcon};
 use gpui::{
@@ -116,6 +116,8 @@ pub fn run(options: LaunchOptions) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) const TIMEOUT_PRESETS: [u32; 4] = [60, 180, 300, 600];
+
 pub(super) struct StatusSummary {
     pub label: &'static str,
     pub eyebrow: &'static str,
@@ -147,6 +149,7 @@ pub(super) struct Dashboard {
     pub(super) config: Config,
     pub(super) autostart_enabled: bool,
     pub(super) logo_image: Arc<Image>,
+    pub(super) timeout_input: Entity<InputState>,
     pub(super) downgrade_confirm: Entity<ConfirmButtonState>,
     smoke_started: Option<Instant>,
     _tick_task: Task<()>,
@@ -157,6 +160,23 @@ impl Dashboard {
     fn new(window: &mut Window, cx: &mut Context<Self>, options: LaunchOptions) -> Self {
         let smoke_test = options.smoke_test;
         let config = Config::load();
+
+        let initial_timeout_seconds = config.timeout_ms / 1_000;
+        let timeout_input = cx.new(|cx| {
+            InputState::new(cx)
+                .default_value(initial_timeout_seconds.to_string())
+                .placeholder("秒数")
+                .suffix("秒")
+                .size(ComponentSize::Sm)
+                .max_length(5)
+        });
+        let timeout_sub = cx.subscribe_in(
+            &timeout_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                this.handle_timeout_input_event(event, window, cx);
+            },
+        );
 
         let downgrade_confirm = cx.new(|cx| {
             ConfirmButtonState::new("切换回标准模式", "确认切回标准模式？", cx)
@@ -299,10 +319,11 @@ impl Dashboard {
                 ImageFormat::Png,
                 include_bytes!("../../assets/nolux.png").to_vec(),
             )),
+            timeout_input,
             downgrade_confirm,
             smoke_started: smoke_test.then(Instant::now),
             _tick_task: tick_task,
-            _subscriptions: vec![downgrade_sub],
+            _subscriptions: vec![timeout_sub, downgrade_sub],
         }
     }
 
@@ -476,11 +497,117 @@ impl Dashboard {
         platform::show_window(window);
     }
 
-    pub(super) fn set_timeout_seconds(&mut self, seconds: u32) {
-        self.config.timeout_ms = seconds.saturating_mul(1_000);
+    fn handle_timeout_input_event(
+        &mut self,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change(text) => {
+                let trimmed = text.trim();
+                let invalid = !trimmed.is_empty() && parse_timeout_seconds(trimmed).is_none();
+                self.timeout_input.update(cx, |inp, cx| {
+                    inp.set_invalid(invalid, cx);
+                });
+                cx.notify();
+            }
+            InputEvent::Submit(_) => {
+                self.commit_timeout_input(true, window, cx);
+                cx.notify();
+            }
+            InputEvent::Blur => {
+                self.commit_timeout_input(false, window, cx);
+                cx.notify();
+            }
+            InputEvent::Focus | InputEvent::AcceptSuggestion(_) | InputEvent::CommittedChange(_) => {
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn commit_timeout_input(
+        &mut self,
+        explicit_submit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current_seconds = self.config.timeout_ms / 1_000;
+        let raw = self.timeout_input.read(cx).value().trim().to_string();
+
+        if let Some(seconds) = parse_timeout_seconds(&raw) {
+            if seconds != current_seconds {
+                self.set_timeout_seconds(seconds, cx);
+            } else {
+                self.sync_timeout_input(current_seconds, cx);
+            }
+            if explicit_submit {
+                window.blur(cx);
+            }
+            return;
+        }
+
+        if raw.is_empty() || !explicit_submit {
+            self.sync_timeout_input(current_seconds, cx);
+            if explicit_submit {
+                window.blur(cx);
+            }
+            return;
+        }
+
+        self.timeout_input.update(cx, |inp, cx| {
+            inp.set_invalid(true, cx);
+        });
+        if !self.state.is_active() {
+            let (now, last_input) = self.input.peek_now_and_last_input();
+            self.state.reset_idle(now, last_input);
+        }
+        self.last_event = format!(
+            "请输入 {MIN_TIMEOUT_SECONDS}–{MAX_TIMEOUT_SECONDS} 之间的整数秒数"
+        );
+    }
+
+    pub(super) fn cancel_timeout_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current_seconds = self.config.timeout_ms / 1_000;
+        self.sync_timeout_input(current_seconds, cx);
+        if !self.state.is_active() {
+            let (now, last_input) = self.input.peek_now_and_last_input();
+            self.state.reset_idle(now, last_input);
+        }
+        self.last_event = format!(
+            "已取消修改 · 当前阈值为 {}",
+            format_timeout_label(current_seconds)
+        );
+        window.blur(cx);
+    }
+
+    fn sync_timeout_input(&self, seconds: u32, cx: &mut Context<Self>) {
+        let formatted = seconds.to_string();
+        self.timeout_input.update(cx, |inp, cx| {
+            if inp.value() != formatted {
+                inp.set_value_silent(formatted, cx);
+            }
+            inp.set_invalid(false, cx);
+        });
+    }
+
+    pub(super) fn timeout_input_pending_valid(&self, cx: &App) -> Option<u32> {
+        let current_seconds = self.config.timeout_ms / 1_000;
+        let parsed = parse_timeout_seconds(self.timeout_input.read(cx).value())?;
+        (parsed != current_seconds).then_some(parsed)
+    }
+
+    pub(super) fn set_timeout_seconds(&mut self, seconds: u32, cx: &mut Context<Self>) {
+        let clamped = seconds.clamp(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS);
+        self.config.timeout_ms = clamped.saturating_mul(1_000);
         self.state.set_timeout_ms(self.config.timeout_ms);
+        if !self.state.is_active() {
+            let (now, last_input) = self.input.peek_now_and_last_input();
+            self.state.reset_idle(now, last_input);
+        }
         self.config.save();
-        self.last_event = format!("无操作阈值已设为 {}", format_timeout_label(seconds));
+        self.sync_timeout_input(clamped, cx);
+        self.last_event = format!("无操作阈值已设为 {}", format_timeout_label(clamped));
     }
 
     pub(super) fn set_automatic(&mut self, automatic: bool, cx: &App) {

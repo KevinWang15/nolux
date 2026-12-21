@@ -1,12 +1,13 @@
 use super::theme::{format_timeout_label, ACCENT_AMBER, ACCENT_EMERALD};
-use super::{Dashboard, StatusSummary};
+use super::{Dashboard, StatusSummary, TIMEOUT_PRESETS};
+use crate::config::parse_timeout_seconds;
 use crate::platform;
 use crate::state::Suppression;
 use gpui::components::*;
 use gpui::icons::{lucide_icon, IconSize, LucideIcon};
 use gpui::{
-    div, img, linear_color_stop, linear_gradient, prelude::*, px, rgb, Context, FontWeight, Hsla,
-    IntoElement, Render, SharedString, Window,
+    div, img, linear_color_stop, linear_gradient, prelude::*, px, rgb, Context, Focusable,
+    FontWeight, Hsla, IntoElement, KeyDownEvent, MouseButton, Render, SharedString, Window,
 };
 
 impl Dashboard {
@@ -515,26 +516,82 @@ impl Dashboard {
             )
     }
 
-    fn render_preferences_card(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_preferences_card(
+        &self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let selected_seconds = self.config.timeout_ms / 1_000;
-        let mut timeout_options = vec![60u32, 180, 300, 600];
-        if !timeout_options.contains(&selected_seconds) {
-            timeout_options.push(selected_seconds);
-            timeout_options.sort_unstable();
-        }
+        let is_custom_timeout = !TIMEOUT_PRESETS.contains(&selected_seconds);
         let selected_key: SharedString = selected_seconds.to_string().into();
 
         let timeout_picker = segmented_control("timeout-segmented", selected_key)
             .size(ComponentSize::Sm)
-            .items(timeout_options.into_iter().map(|seconds| {
+            .items(TIMEOUT_PRESETS.into_iter().map(|seconds| {
                 SegmentedItem::new(seconds.to_string(), format_timeout_label(seconds))
             }))
-            .on_change(cx.listener(|this, value: &SharedString, _, cx| {
+            .on_change(cx.listener(|this, value: &SharedString, window, cx| {
                 if let Ok(seconds) = value.parse::<u32>() {
-                    this.set_timeout_seconds(seconds);
+                    this.set_timeout_seconds(seconds, cx);
+                    if this.timeout_input.read(cx).focus_handle(cx).is_focused(window) {
+                        window.blur(cx);
+                    }
                     cx.notify();
                 }
             }));
+
+        let input_focused = self
+            .timeout_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let raw_input = self.timeout_input.read(cx).value().trim();
+        let input_invalid = !raw_input.is_empty() && parse_timeout_seconds(raw_input).is_none();
+        let pending_valid = self.timeout_input_pending_valid(cx);
+        let custom_accent: Hsla = rgb(ACCENT_EMERALD).into();
+
+        let custom_seconds_control = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .flex_shrink_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    this.cancel_timeout_input(window, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .child(
+                input(&self.timeout_input)
+                    .w(px(106.))
+                    .font_features(tabular_numerals())
+                    .when(
+                        is_custom_timeout && !input_focused && !input_invalid,
+                        |el| el.border_color(custom_accent.opacity(0.45)),
+                    ),
+            )
+            .when(pending_valid.is_some(), |el| {
+                el.child(
+                    Button::icon("apply-custom-timeout", LucideIcon::Check)
+                        .primary()
+                        .size(ComponentSize::Sm)
+                        .tooltip_text("应用自定义秒数 (Enter)")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.commit_timeout_input(true, window, cx);
+                            cx.notify();
+                        })),
+                )
+            });
+
+        let timeout_controls = h_stack()
+            .spacing(px(8.))
+            .flex_shrink_0()
+            .child(timeout_picker)
+            .child(custom_seconds_control);
 
         let mut rows = v_stack()
             .spacing(px(0.))
@@ -543,11 +600,11 @@ impl Dashboard {
                 setting_row("无操作阈值")
                     .py(px(8.))
                     .description(if platform::SUPPORTS_ADMIN_LOCK_SERVICE {
-                        "无键鼠活动后自动进入 0 nit 保护（桌面与锁屏共用）"
+                        "预设或输入自定义秒数（桌面与锁屏共用）"
                     } else {
-                        "无键鼠活动后自动进入 Metal EDR 0 nit 保护"
+                        "预设或输入自定义秒数进入 Metal EDR 0 nit 保护"
                     })
-                    .control(timeout_picker),
+                    .control(timeout_controls),
             )
             .child(
                 setting_row("自动黑屏")
@@ -759,7 +816,7 @@ impl Dashboard {
 }
 
 impl Render for Dashboard {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let status = self.status();
         let remaining_ms = {
@@ -780,6 +837,14 @@ impl Render for Dashboard {
             .bg(theme.background)
             .text_color(theme.foreground)
             .font_family(platform::UI_FONT_FAMILY)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if this.timeout_input.read(cx).focus_handle(cx).is_focused(window) {
+                        window.blur(cx);
+                    }
+                }),
+            )
             .child(self.render_title_bar(&theme, &status))
             .child(
                 div()
@@ -798,7 +863,7 @@ impl Render for Dashboard {
                                     .spacing(px(10.))
                                     .child(self.render_hero_stage(&theme, &status, progress, cx))
                                     .child(self.render_mode_banner(&theme, cx))
-                                    .child(self.render_preferences_card(&theme, cx))
+                                    .child(self.render_preferences_card(&theme, window, cx))
                                     .child(self.render_output_bar(&theme, cx)),
                             ),
                     ),
