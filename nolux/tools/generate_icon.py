@@ -138,7 +138,8 @@ def main() -> None:
     out_dir = Path(__file__).resolve().parent.parent / "assets"
     out_dir.mkdir(exist_ok=True)
 
-    master = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+    default_master = out_dir / "nolux-master.jpg"
+    master = Path(sys.argv[1]) if len(sys.argv) > 1 else (default_master if default_master.is_file() else None)
     png_path = out_dir / "nolux.png"
     if master and master.is_file():
         icon_512 = extract_master_squircle(master)
