@@ -23,6 +23,26 @@ pub enum PowerQueryStatus {
     Unavailable,
 }
 
+impl PowerQueryStatus {
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::Unknown => 0,
+            Self::Available => 1,
+            Self::NeedsAdministrator => 2,
+            Self::Unavailable => 3,
+        }
+    }
+
+    pub const fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Available,
+            2 => Self::NeedsAdministrator,
+            3 => Self::Unavailable,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LockServiceStatus {
     NotInstalled,

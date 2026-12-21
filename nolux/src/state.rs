@@ -58,6 +58,7 @@ pub struct SaverState {
     active: bool,
     initialized: bool,
     previous_last_input: u32,
+    baseline_tick: u32,
 }
 
 impl SaverState {
@@ -68,6 +69,7 @@ impl SaverState {
             active: false,
             initialized: false,
             previous_last_input: 0,
+            baseline_tick: 0,
         }
     }
 
@@ -102,10 +104,20 @@ impl SaverState {
         self.active = false;
     }
 
-    pub fn reset_idle(&mut self, current_last_input: u32) {
+    pub fn reset_idle(&mut self, current_now: u32, current_last_input: u32) {
         self.active = false;
         self.previous_last_input = current_last_input;
+        self.baseline_tick = current_now;
         self.initialized = true;
+    }
+
+    fn effective_idle_ms(&self, now: u32, last_input: u32) -> u32 {
+        let from_input = now.wrapping_sub(last_input);
+        if self.initialized {
+            from_input.min(now.wrapping_sub(self.baseline_tick))
+        } else {
+            0
+        }
     }
 
     /// `now` and `last_input` are wrapping millisecond timestamps.
@@ -119,6 +131,7 @@ impl SaverState {
         if !self.initialized {
             self.initialized = true;
             self.previous_last_input = last_input;
+            self.baseline_tick = now;
             return (Action::None, None);
         }
 
@@ -126,6 +139,7 @@ impl SaverState {
         self.previous_last_input = last_input;
 
         if input_changed {
+            self.baseline_tick = last_input;
             if self.active {
                 self.active = false;
                 return (Action::ExitBlackout, Some(input_kind.reason()));
@@ -137,7 +151,7 @@ impl SaverState {
             return (Action::None, None);
         }
 
-        let idle_ms = now.wrapping_sub(last_input);
+        let idle_ms = self.effective_idle_ms(now, last_input);
         if !self.paused && suppression == Suppression::None && idle_ms >= self.timeout_ms {
             self.active = true;
             return (Action::EnterBlackout, None);
@@ -147,7 +161,7 @@ impl SaverState {
 
     pub fn remaining_ms(&self, now: u32, last_input: u32) -> u32 {
         self.timeout_ms
-            .saturating_sub(now.wrapping_sub(last_input))
+            .saturating_sub(self.effective_idle_ms(now, last_input))
             .min(self.timeout_ms)
     }
 }
@@ -252,14 +266,34 @@ mod tests {
             s.tick(10_000, 0, Suppression::None, InputKind::Unknown).0,
             Action::EnterBlackout
         );
-        s.reset_idle(50_000);
+        s.reset_idle(50_000, 0);
         assert!(!s.is_active());
         assert_eq!(
-            s.tick(55_000, 50_000, Suppression::None, InputKind::Unknown).0,
+            s.tick(55_000, 0, Suppression::None, InputKind::Unknown).0,
             Action::None
         );
         assert_eq!(
-            s.tick(60_000, 50_000, Suppression::None, InputKind::Unknown).0,
+            s.tick(60_000, 0, Suppression::None, InputKind::Unknown).0,
+            Action::EnterBlackout
+        );
+    }
+
+    #[test]
+    fn stale_prelaunch_idle_does_not_immediately_blackout_on_startup() {
+        let mut s = SaverState::new(180_000);
+        // Boot uptime is 300s, GetLastInputInfo dwTime is still 0 (no input yet).
+        assert_eq!(
+            s.tick(300_000, 0, Suppression::None, InputKind::Unknown).0,
+            Action::None
+        );
+        assert_eq!(
+            s.tick(300_100, 0, Suppression::None, InputKind::Unknown).0,
+            Action::None
+        );
+        assert!(s.remaining_ms(300_100, 0) >= 179_800);
+        // Enters cleanly 180s after startup if still no input.
+        assert_eq!(
+            s.tick(480_000, 0, Suppression::None, InputKind::Unknown).0,
             Action::EnterBlackout
         );
     }

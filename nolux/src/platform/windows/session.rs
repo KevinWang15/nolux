@@ -22,8 +22,8 @@ use windows::Win32::System::RemoteDesktop::{
     WTS_SESSIONSTATE_LOCK, WTS_SESSIONSTATE_UNLOCK,
 };
 use windows::Win32::System::StationsAndDesktops::{
-    CloseDesktop, GetThreadDesktop, GetUserObjectInformationW, OpenInputDesktop,
-    DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, HDESK, UOI_NAME,
+    CloseDesktop, GetThreadDesktop, GetUserObjectInformationW, OpenInputDesktop, SetThreadDesktop,
+    DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, HDESK, UOI_NAME,
 };
 use windows::Win32::System::Threading::{
     CreateProcessWithTokenW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId,
@@ -210,6 +210,36 @@ pub fn active_input_desktop_name() -> Option<String> {
         let name = desktop_name(desktop);
         let _ = CloseDesktop(desktop);
         name
+    }
+}
+
+/// Attaches the calling thread to the session's current active input desktop
+/// (e.g., `Default` for Windows 10/11 LockApp curtain or `Winlogon` for LogonUI sign-in).
+/// The caller MUST NOT own any open windows on the current thread before calling.
+/// Returns the opened desktop handle (keep alive until switching away) and its name.
+pub fn attach_to_input_desktop() -> Result<(HDESK, String), String> {
+    const DESKTOP_ALL_RIGHTS: u32 = 0x000F_01FF;
+    unsafe {
+        let desktop = OpenInputDesktop(
+            DESKTOP_CONTROL_FLAGS(0),
+            false,
+            DESKTOP_ACCESS_FLAGS(DESKTOP_ALL_RIGHTS),
+        )
+        .map_err(|e| format!("OpenInputDesktop failed: {e}"))?;
+        let name = desktop_name(desktop).unwrap_or_else(|| "?".to_string());
+        if let Err(error) = SetThreadDesktop(desktop) {
+            let _ = CloseDesktop(desktop);
+            return Err(format!("SetThreadDesktop('{name}') failed: {error}"));
+        }
+        Ok((desktop, name))
+    }
+}
+
+pub fn close_desktop_handle(desktop: Option<HDESK>) {
+    if let Some(handle) = desktop {
+        unsafe {
+            let _ = CloseDesktop(handle);
+        }
     }
 }
 

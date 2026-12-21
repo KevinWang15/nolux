@@ -33,3 +33,9 @@ if import_rva:
         end = data.index(b"\0", name_offset)
         print(data[name_offset:end].decode("ascii"))
         descriptor += 20
+
+if b'level="requireAdministrator"' in data:
+    raise SystemExit("ERROR: Embedded manifest requests requireAdministrator; must be asInvoker for dual-mode!")
+if b'level="asInvoker"' not in data:
+    raise SystemExit("ERROR: Embedded manifest missing level=\"asInvoker\"!")
+print("Manifest OK: level=\"asInvoker\" (zero UAC on standard launch)")

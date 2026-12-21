@@ -57,7 +57,7 @@ pub fn is_enabled() -> Result<bool, String> {
     Ok(plist_path()?.is_file())
 }
 
-pub fn refresh_if_enabled() -> Result<AutostartMode, String> {
+pub fn refresh_if_enabled(_prefer_elevated: bool) -> Result<AutostartMode, String> {
     if is_enabled()? {
         set_enabled(true)?;
         Ok(AutostartMode::UserRun)

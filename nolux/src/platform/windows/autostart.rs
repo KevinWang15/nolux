@@ -133,15 +133,19 @@ pub fn is_enabled() -> Result<bool, String> {
     Ok(current_mode()? != AutostartMode::None)
 }
 
-/// Refreshes the stored path on startup when we have permission to do so.
-pub fn refresh_if_enabled() -> Result<AutostartMode, String> {
+/// Refreshes the stored executable path on startup without changing standard vs elevated
+/// autostart mode unless permanent admin mode (`prefer_elevated`) is active.
+pub fn refresh_if_enabled(prefer_elevated: bool) -> Result<AutostartMode, String> {
     let mode = current_mode()?;
+    if mode == AutostartMode::None {
+        return Ok(AutostartMode::None);
+    }
     let exe = std::env::current_exe().map_err(|error| format!("无法确定程序位置：{error}"))?;
     let command = startup_command(&exe);
+    let can_elevate = prefer_elevated && is_process_elevated();
     match mode {
         AutostartMode::UserRun => {
-            if is_process_elevated() {
-                // Clean up any leftover non-admin Run entry if we are now running elevated.
+            if can_elevate {
                 create_elevated_task(&command)?;
                 let _ = delete_hkcu_run_entry();
                 Ok(AutostartMode::ElevatedTask)

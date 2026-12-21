@@ -3,6 +3,7 @@ pub mod blackout;
 pub mod instance;
 pub mod lock_service;
 pub mod lock_worker;
+pub mod power_policy;
 pub mod session;
 pub mod suppression;
 
@@ -317,7 +318,7 @@ pub fn downgrade_to_standard(
 }
 
 pub fn show_error_dialog(message: &str) {
-    let wide: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
+    let wide = session::to_wide(message);
     unsafe {
         MessageBoxW(
             None,
@@ -397,11 +398,10 @@ pub fn entry_point() {
         }
     };
 
-    if !smoke_test && config.admin_mode && is_process_elevated() {
-        if lock_service::query_status() == LockServiceStatus::NeedsPathUpdate {
-            let _ = lock_service::install_and_start_service();
-        }
-        let _ = autostart::refresh_if_enabled();
+    if !smoke_test && config.admin_mode && is_process_elevated()
+        && lock_service::query_status() == LockServiceStatus::NeedsPathUpdate
+    {
+        let _ = lock_service::install_and_start_service();
     }
 
     if let Err(error) = crate::app::run(LaunchOptions {
@@ -437,7 +437,7 @@ fn run_upgrade_to_admin(replace_pid: Option<u32>, autostart: bool) {
     config.save();
 
     let autostart_note = match autostart::migrate_to_admin_mode() {
-        Ok(true) => "；开机启动已永久迁移为管理员计划任务",
+        Ok(true) => "，自启已迁移",
         Ok(false) => "",
         Err(error) => {
             session::append_lock_log(&format!("upgrade-admin autostart migration warning: {error}"));
@@ -458,7 +458,7 @@ fn run_upgrade_to_admin(replace_pid: Option<u32>, autostart: bool) {
         smoke_test: false,
         instance_guard: Some(instance_guard),
         initial_notice: Some(format!(
-            "已永久升级至管理员完整模式：锁屏保护服务已启动，旧标准模式进程已全部退出{autostart_note}"
+            "已切换至管理员完整模式 · 锁屏服务运行中{autostart_note}"
         )),
     }) {
         show_error_dialog(&format!("Nolux 启动失败\n\n{error}"));

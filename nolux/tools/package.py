@@ -27,9 +27,9 @@ files = [
     root / "MACOS_HANDOVER.md",
     root / ".cargo" / "config.toml",
 ]
-files += sorted((root / "assets").glob("*"))
+files += sorted(p for p in (root / "assets").glob("*") if p.is_file())
 files += sorted((root / "src").rglob("*.rs"))
-files += sorted((root / "tools").glob("*"))
+files += sorted(p for p in (root / "tools").glob("*") if p.is_file())
 fork_files = sorted(
     path
     for path in gpui.rglob("*")

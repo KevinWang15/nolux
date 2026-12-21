@@ -22,14 +22,14 @@ Modern OLED and Mini-LED displays keep glowing when a standard SDR "black" windo
 - **Optional Admin Mode (Zero-Friction Standard Mode by Default)**:
   - **Standard Mode (No Admin / No UAC)**: Desktop 0-nit blackout, fullscreen game/video suppression (`SHQueryUserNotificationState`), `HKCU\Run` login autostart, system tray integration.
   - **Admin Full Mode (One-Click Permanent Upgrade)**: Elevates once via UAC, installs and starts the `LocalSystem` lock-screen service (`NoluxService`), migrates autostart to an elevated Scheduled Task (zero UAC on login), and cleanly terminates all lingering non-admin processes. Unlocks:
-    - **`Win+L` Lock-Screen 0-nit Protection**: Spawns an isolated Win32 + DXGI HDR10 worker on `WinSta0\Winlogon` with `TokenUIAccess = 1`—no legacy `.scr` screensaver hacks.
-    - **Keep Display Signal on Lock**: Optionally overrides Windows' hidden 60-second AC `VIDEOCONLOCK` timeout while active and restores your original system value when disabled or uninstalled.
+    - **`Win+L` Lock-Screen 0-nit Protection**: Spawns an isolated Win32 + DXGI HDR10 worker with `TokenUIAccess = 1` that tracks whichever locked desktop is active (`WinSta0\Default` Lock Screen Curtain and `WinSta0\Winlogon` Sign-In screen)—no legacy `.scr` screensaver hacks.
+    - **Keep Display Signal on Lock**: Optionally overrides Windows' hidden 60-second AC `VIDEOCONLOCK` timeout (queried via `powercfg /qh`) while active and restores your original system value when disabled or uninstalled.
     - **Windowed Video Suppression**: Background non-blocking `powercfg /requests` detection so windowed videos never trigger blackout.
   - **Safe Downgrade**: Two-click confirmation cleanly uninstalls `NoluxService`, restores `VIDEOCONLOCK`, migrates autostart back to `HKCU\Run`, and relaunches as a standard user.
 - **Unobtrusive Wake Behavior**: Waking from blackout never forces the dashboard open if it was hidden in the tray, and restores your previously active foreground window seamlessly.
 
 ### macOS
-- **Linear 0-nit Metal EDR**: Fullscreen `CAMetalLayer` (`RGBA16Float`, `wantsExtendedDynamicRangeContent = true`, `kCGColorSpaceExtendedLinearSRGB`) across all displays, covering Menu Bar, Dock, notch, and fullscreen Spaces.
+- **Linear 0-nit Metal EDR + Hardware Backlight Off**: Fullscreen `CAMetalLayer` (`RGBA16Float`, `wantsExtendedDynamicRangeContent = true`, `kCGColorSpaceExtendedLinearSRGB`) across all displays—covering Menu Bar, Dock, notch, and fullscreen Spaces—plus optional hardware backlight turn-off (`DisplayServices.framework`) for non-HDR built-in panels with automatic restoration on wake or `SIGTERM`/`SIGINT`.
 - **Zero Admin / Zero TCC Permissions**: Requires no root/Admin privileges, no Accessibility permission, no Input Monitoring permission, and no Screen Recording permission.
 - **Global Blackout Hotkey (`⌃⌘W`)**: Registered via Carbon `RegisterEventHotKey`. Because modern macOS prevents third-party apps from drawing over the system Lock Screen (`⌃⌘Q`), Nolux offers `⌃⌘W` for instant 0-nit blackout from any app while leaving `⌃⌘Q` cleanly to macOS.
 - **Native IOKit Suppression**: Keeps the display awake during normal monitoring (`IOPMAssertionCreateWithName`) and automatically pauses countdown when another app (video player, game, browser) holds a display sleep assertion (`IOPMCopyAssertionsByProcess`).
@@ -42,13 +42,16 @@ Modern OLED and Mini-LED displays keep glowing when a standard SDR "black" windo
 ├── nolux/                       # Main Rust application crate (binary: Nolux)
 │   ├── src/
 │   │   ├── main.rs              # Thin entry delegating to platform::entry_point()
-│   │   ├── app.rs               # GPUI obsidian dashboard UI
+│   │   ├── app/
+│   │   │   ├── mod.rs           # GPUI app lifecycle, tick loop, and dashboard actions
+│   │   │   ├── theme.rs         # Obsidian & emerald palette + formatting helpers
+│   │   │   └── view.rs          # Dashboard GPUI view builders and Render impl
 │   │   ├── state.rs             # Shared idle/countdown & suppression state machine
 │   │   ├── config.rs            # Cross-platform INI configuration
 │   │   └── platform/
 │   │       ├── mod.rs           # Shared platform types & cfg re-exports
-│   │       ├── windows/         # DXGI HDR10, hooks, LocalSystem Winlogon service, tray
-│   │       └── macos/           # Metal EDR, Carbon ⌃⌘W hotkey, IOKit, NSStatusItem
+│   │       ├── windows/         # DXGI HDR10, hooks, LocalSystem lock service, power policy, tray
+│   │       └── macos/           # Metal EDR, DisplayServices, Carbon ⌃⌘W hotkey, IOKit, NSStatusItem
 │   ├── assets/                  # Total Eclipse PNG/ICO & macOS Menu Bar template glyph
 │   ├── tools/                   # Packaging, icon generation, and PE import checks
 │   └── MACOS_HANDOVER.md        # macOS verification & testing checklist

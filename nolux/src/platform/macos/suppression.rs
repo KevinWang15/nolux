@@ -66,24 +66,6 @@ impl Drop for DisplayWakeAssertion {
     }
 }
 
-fn status_to_u8(status: PowerQueryStatus) -> u8 {
-    match status {
-        PowerQueryStatus::Unknown => 0,
-        PowerQueryStatus::Available => 1,
-        PowerQueryStatus::NeedsAdministrator => 2,
-        PowerQueryStatus::Unavailable => 3,
-    }
-}
-
-fn status_from_u8(value: u8) -> PowerQueryStatus {
-    match value {
-        1 => PowerQueryStatus::Available,
-        2 => PowerQueryStatus::NeedsAdministrator,
-        3 => PowerQueryStatus::Unavailable,
-        _ => PowerQueryStatus::Unknown,
-    }
-}
-
 struct WorkerShared {
     power_lock: AtomicBool,
     power_status: AtomicU8,
@@ -101,7 +83,7 @@ impl SuppressionMonitor {
     pub fn new() -> Self {
         let shared = Arc::new(WorkerShared {
             power_lock: AtomicBool::new(false),
-            power_status: AtomicU8::new(status_to_u8(PowerQueryStatus::Unknown)),
+            power_status: AtomicU8::new(PowerQueryStatus::Unknown.to_u8()),
             polling_paused: AtomicBool::new(false),
             stop: Mutex::new(false),
             wake: Condvar::new(),
@@ -124,7 +106,7 @@ impl SuppressionMonitor {
     }
 
     pub fn power_status(&self) -> PowerQueryStatus {
-        status_from_u8(self.shared.power_status.load(Ordering::Relaxed))
+        PowerQueryStatus::from_u8(self.shared.power_status.load(Ordering::Relaxed))
     }
 }
 
@@ -155,25 +137,28 @@ fn assertion_poll_worker(shared: Arc<WorkerShared>) {
                     shared.power_lock.store(active, Ordering::Relaxed);
                     shared
                         .power_status
-                        .store(status_to_u8(PowerQueryStatus::Available), Ordering::Relaxed);
+                        .store(PowerQueryStatus::Available.to_u8(), Ordering::Relaxed);
                 }
                 Err(()) => {
                     shared.power_lock.store(false, Ordering::Relaxed);
                     shared
                         .power_status
-                        .store(status_to_u8(PowerQueryStatus::Unavailable), Ordering::Relaxed);
+                        .store(PowerQueryStatus::Unavailable.to_u8(), Ordering::Relaxed);
                 }
             }
         }
 
-        let guard = shared.stop.lock().unwrap();
+        let guard = shared
+            .stop
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if *guard {
             break;
         }
         let (guard, _) = shared
             .wake
             .wait_timeout(guard, Duration::from_secs(2))
-            .unwrap();
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if *guard {
             break;
         }

@@ -1,3 +1,4 @@
+use super::session::to_wide;
 use windows::core::{w, Error, Interface, PCWSTR};
 use windows::Win32::Foundation::{
     BOOL, COLORREF, ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, RECT,
@@ -89,10 +90,7 @@ impl Blackout {
         for (index, rect) in monitors.iter().enumerate() {
             let width = (rect.right - rect.left).max(1) as u32;
             let height = (rect.bottom - rect.top).max(1) as u32;
-            let title: Vec<u16> = format!("Nolux · 显示器 {}", index + 1)
-                .encode_utf16()
-                .chain(Some(0))
-                .collect();
+            let title = to_wide(&format!("Nolux · 显示器 {}", index + 1));
             let hwnd = unsafe {
                 CreateWindowExW(
                     WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
@@ -158,6 +156,9 @@ impl Blackout {
     pub fn refresh(&self) -> Result<(), String> {
         for surface in &self.surfaces {
             unsafe {
+                if !IsWindow(surface.hwnd).as_bool() || !IsWindowVisible(surface.hwnd).as_bool() {
+                    return Err("黑屏窗口已被外部关闭".to_string());
+                }
                 self.context
                     .ClearRenderTargetView(&surface.target, &[0.0, 0.0, 0.0, 1.0]);
                 surface

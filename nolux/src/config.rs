@@ -28,8 +28,13 @@ impl Config {
         if let Some(parent) = self.path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
+        #[cfg(target_os = "windows")]
+        const NL: &str = "\r\n";
+        #[cfg(not(target_os = "windows"))]
+        const NL: &str = "\n";
+
         let text = format!(
-            "; Nolux settings\r\ntimeout_seconds={}\r\npaused={}\r\nadmin_mode={}\r\nkeep_display_on_lock={}\r\n",
+            "; Nolux settings{NL}timeout_seconds={}{NL}paused={}{NL}admin_mode={}{NL}keep_display_on_lock={}{NL}",
             self.timeout_ms / 1_000,
             if self.paused { 1 } else { 0 },
             if self.admin_mode { 1 } else { 0 },

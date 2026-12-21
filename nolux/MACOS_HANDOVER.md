@@ -6,7 +6,7 @@ This document is for the macOS agent taking over compilation, runtime verificati
 
 ## 1. Current State & What Was Already Verified (on Linux)
 
-The codebase (`nolux`) has been refactored into a clean cross-platform architecture (`src/platform/windows/` and `src/platform/macos/`) sharing `src/state.rs`, `src/config.rs`, and the GPUI dashboard in `src/app.rs`, and rebranded to **Nolux** (`Nolux · 零光`) with the Total Eclipse icon (`assets/nolux.png`, `assets/nolux.ico`) and monochrome Menu Bar template glyph (`assets/nolux-menubar.png`).
+The codebase (`nolux`) has been refactored into a clean cross-platform architecture (`src/platform/windows/` and `src/platform/macos/`) sharing `src/state.rs`, `src/config.rs`, and the GPUI dashboard in `src/app/`, and rebranded to **Nolux** (`Nolux · 零光`) with the Total Eclipse icon (`assets/nolux.png`, `assets/nolux.ico`) and monochrome Menu Bar template glyph (`assets/nolux-menubar.png`).
 
 ### Already verified before handover
 - **Windows (`x86_64-pc-windows-gnu`):** `cargo clippy -- -D warnings`, unit tests, release build (`Nolux.exe`), and PE import checks all pass cleanly.
