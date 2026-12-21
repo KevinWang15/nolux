@@ -362,9 +362,12 @@ unsafe extern "system" fn service_ctrl_handler(
     let status_handle = SERVICE_STATUS_HANDLE(globals.status_handle.load(Ordering::Acquire) as *mut _);
     match control {
         SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
-            if let Ok(mut state) = globals.state.lock() {
-                state.stop_requested = true;
-            }
+            let mut state = globals
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.stop_requested = true;
+            drop(state);
             report_service_status(status_handle, SERVICE_STOP_PENDING, 0, 5_000);
             signal_wake(globals);
         }
@@ -372,22 +375,25 @@ unsafe extern "system" fn service_ctrl_handler(
             if !event_data.is_null() {
                 let notif = &*(event_data as *const WTSSESSION_NOTIFICATION);
                 let sid = notif.dwSessionId;
-                if let Ok(mut state) = globals.state.lock() {
-                    match event_type {
-                        WTS_SESSION_LOCK | WTS_SESSION_LOGOFF => {
-                            state.session_locks.insert(sid, (true, Instant::now()));
-                            append_lock_log(&format!("SCM session event: lock/logoff sid={sid}"));
-                        }
-                        WTS_SESSION_UNLOCK | WTS_SESSION_LOGON => {
-                            state.session_locks.insert(sid, (false, Instant::now()));
-                            append_lock_log(&format!("SCM session event: unlock/logon sid={sid}"));
-                        }
-                        WTS_CONSOLE_CONNECT | WTS_CONSOLE_DISCONNECT => {
-                            append_lock_log(&format!("SCM console event={event_type} sid={sid}"));
-                        }
-                        _ => {}
+                let mut state = globals
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                match event_type {
+                    WTS_SESSION_LOCK | WTS_SESSION_LOGOFF => {
+                        state.session_locks.insert(sid, (true, Instant::now()));
+                        append_lock_log(&format!("SCM session event: lock/logoff sid={sid}"));
                     }
+                    WTS_SESSION_UNLOCK | WTS_SESSION_LOGON => {
+                        state.session_locks.insert(sid, (false, Instant::now()));
+                        append_lock_log(&format!("SCM session event: unlock/logon sid={sid}"));
+                    }
+                    WTS_CONSOLE_CONNECT | WTS_CONSOLE_DISCONNECT => {
+                        append_lock_log(&format!("SCM console event={event_type} sid={sid}"));
+                    }
+                    _ => {}
                 }
+                drop(state);
                 signal_wake(globals);
             }
         }
@@ -460,7 +466,10 @@ fn service_reconcile_loop(globals: &ServiceGlobals, wake_event: HANDLE) {
         }
 
         let (stop_requested, session_hint) = {
-            let guard = globals.state.lock().unwrap();
+            let guard = globals
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let active = unsafe { WTSGetActiveConsoleSessionId() };
             let hint = guard.session_locks.get(&active).copied();
             (guard.stop_requested, hint)
@@ -539,6 +548,9 @@ fn service_reconcile_loop(globals: &ServiceGlobals, wake_event: HANDLE) {
     if let Some(active_worker) = worker.take() {
         active_worker.stop();
     }
+    // Restore original AC VIDEOCONLOCK whenever the service stops (including
+    // manual `sc stop`, Services MMC, or Windows shutdown), not only via UI uninstall.
+    apply_keep_display_on_lock(false);
 }
 
 fn determine_session_locked(session_id: u32, scm_hint: Option<(bool, Instant)>) -> bool {
