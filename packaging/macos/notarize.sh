@@ -10,13 +10,17 @@ zip_output=$4
 dmg_output=$5
 shift 5
 mkdir -p "$(dirname "$zip_output")" "$(dirname "$dmg_output")"
+script_dir="$(cd "$(dirname "$0")" && pwd)"
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/notarize.XXXXXXXX")
 keychain="$work/signing.keychain-db"
+rw_mount="$work/rw-mount"
 dmg_mount="$work/dmg-mount"
 cleanup() {
-    if [[ -d "$dmg_mount" ]]; then
-        hdiutil detach "$dmg_mount" -quiet >/dev/null 2>&1 || hdiutil detach "$dmg_mount" -force -quiet >/dev/null 2>&1 || true
-    fi
+    for mnt in "$rw_mount" "$dmg_mount"; do
+        if [[ -d "$mnt" ]]; then
+            hdiutil detach "$mnt" -quiet >/dev/null 2>&1 || hdiutil detach "$mnt" -force -quiet >/dev/null 2>&1 || true
+        fi
+    done
     security delete-keychain "$keychain" >/dev/null 2>&1 || true
     rm -rf "$work"
 }
@@ -81,26 +85,83 @@ codesign --verify --deep --strict "$verified"
 xcrun stapler validate "$verified"
 spctl --assess --type execute --verbose=2 "$verified"
 
-# 2. Build a UDZO .dmg containing the stapled .app + /Applications symlink,
+# 2. Build a styled UDZO .dmg containing the stapled .app + /Applications symlink,
+#    HiDPI Eclipse background, custom volume icon, and Finder .DS_Store layout,
 #    then Developer ID sign, notarize, staple, and verify the .dmg itself.
 dmg_stage="$work/dmg-stage"
-mkdir -p "$dmg_stage"
+mkdir -p "$dmg_stage/.background"
 chmod 755 "$dmg_stage"
 ditto "$app" "$dmg_stage/$app_name.app"
 ln -s /Applications "$dmg_stage/Applications"
 
+if [[ -f "$app/Contents/Resources/$app_name.icns" ]]; then
+    cp "$app/Contents/Resources/$app_name.icns" "$dmg_stage/.VolumeIcon.icns"
+fi
+
+# Combine 1x (660x400) and @2x (1320x800) PNGs into an Apple HiDPI multi-rep TIFF
+# so Finder renders at 660x400 logical points on both standard and Retina displays.
+bg_1x="$script_dir/dmg-background.png"
+bg_2x="$script_dir/dmg-background@2x.png"
+/usr/bin/tiffutil -cathidpicheck "$bg_1x" "$bg_2x" -out "$dmg_stage/.background/background.tiff"
+
+stage_mb=$(du -sm "$dmg_stage" | awk '{print $1}')
+rw_size_mb=$((stage_mb + 32))
+rw_dmg="$work/$app_name-rw.dmg"
 raw_dmg="$work/$app_name.dmg"
+
 for attempt in 1 2 3; do
-    rm -f "$raw_dmg"
-    if hdiutil create -volname "$app_name" -srcfolder "$dmg_stage" -ov -format UDZO -imagekey zlib-level=9 "$raw_dmg"; then
+    rm -f "$rw_dmg"
+    if hdiutil create -volname "$app_name" -srcfolder "$dmg_stage" -size "${rw_size_mb}m" -ov -format UDRW -fs HFS+ "$rw_dmg"; then
         break
     fi
     if [[ "$attempt" -eq 3 ]]; then
-        echo "hdiutil create failed after 3 attempts" >&2
+        echo "hdiutil create (UDRW) failed after 3 attempts" >&2
         exit 1
     fi
     sleep 5
 done
+
+mkdir -p "$rw_mount"
+hdiutil attach "$rw_dmg" -nobrowse -readwrite -mountpoint "$rw_mount"
+chflags hidden "$rw_mount/.background" || true
+if [[ -f "$rw_mount/.VolumeIcon.icns" ]] && command -v SetFile >/dev/null 2>&1; then
+    SetFile -a C "$rw_mount"
+    chflags hidden "$rw_mount/.VolumeIcon.icns" || true
+fi
+
+# Write Finder .DS_Store headlessly (no Finder GUI / AppleScript needed on CI).
+py_bin="python3"
+if ! "$py_bin" -c "import ds_store, mac_alias" >/dev/null 2>&1; then
+    python3 -m venv "$work/pyvenv"
+    "$work/pyvenv/bin/pip" install --quiet --disable-pip-version-check ds-store mac-alias
+    py_bin="$work/pyvenv/bin/python"
+fi
+"$py_bin" "$script_dir/configure_dmg.py" "$rw_mount" "$app_name" ".background/background.tiff"
+sync
+
+for attempt in 1 2 3; do
+    if hdiutil detach "$rw_mount" -quiet; then
+        break
+    fi
+    if [[ "$attempt" -eq 3 ]]; then
+        hdiutil detach "$rw_mount" -force -quiet
+    else
+        sleep 3
+    fi
+done
+
+for attempt in 1 2 3; do
+    rm -f "$raw_dmg"
+    if hdiutil convert "$rw_dmg" -format UDZO -imagekey zlib-level=9 -o "$raw_dmg"; then
+        break
+    fi
+    if [[ "$attempt" -eq 3 ]]; then
+        echo "hdiutil convert (UDZO) failed after 3 attempts" >&2
+        exit 1
+    fi
+    sleep 5
+done
+rm -f "$rw_dmg"
 
 codesign --force --timestamp --sign "$identity" "$raw_dmg"
 codesign --verify --verbose=2 "$raw_dmg"
@@ -113,9 +174,11 @@ codesign --verify --verbose=2 "$dmg_output"
 xcrun stapler validate "$dmg_output"
 spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg_output"
 
-# Mount the finalized DMG and confirm the nested .app passes Gatekeeper too.
+# Mount the finalized DMG and confirm layout metadata and nested .app Gatekeeper status.
 mkdir -p "$dmg_mount"
 hdiutil attach "$dmg_output" -nobrowse -readonly -mountpoint "$dmg_mount"
+test -f "$dmg_mount/.DS_Store"
+test -f "$dmg_mount/.background/background.tiff"
 codesign --verify --deep --strict "$dmg_mount/$app_name.app"
 xcrun stapler validate "$dmg_mount/$app_name.app"
 spctl --assess --type execute --verbose=2 "$dmg_mount/$app_name.app"

@@ -67,7 +67,7 @@ language=en
 ```text
 .
 ├── .github/workflows/ci.yml   # Windows x64 + macOS Universal CI, notarization & Releases
-├── packaging/macos/           # Info.plist, Developer ID G2 CA, universal bundle & notary scripts
+├── packaging/macos/           # Info.plist, DMG background (SVG/PNG + layout), G2 CA, bundle & notary scripts
 ├── demo/                      # Windows demo capture script and GIF encoder
 ├── docs/demo/                 # Recorded README GIFs
 ├── nolux/                     # Main Rust crate (binary: Nolux)
