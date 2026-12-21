@@ -6,7 +6,8 @@ use crate::config::{parse_timeout_seconds, Config, MAX_TIMEOUT_SECONDS, MIN_TIME
 use crate::platform::{
     self, autostart, display_layout, AutostartMode, Blackout, DowngradeResult, InputMonitor,
     InstanceGuard, LaunchOptions, LockServiceStatus, PlatformSession, PowerQueryStatus,
-    SessionLockWatcher, SuppressionMonitor, TrayCommand, TrayController, UpgradeResult,
+    RefreshError, SessionLockWatcher, SuppressionMonitor, TrayCommand, TrayController,
+    UpgradeResult,
 };
 use crate::state::{format_countdown, Action, SaverState, Suppression};
 use gpui::components::{
@@ -16,14 +17,29 @@ use gpui::components::{
 use gpui::icons::{LucideAssetSource, LucideIcon};
 use gpui::{
     point, prelude::*, px, rgb, size, App, Bounds, Context, Entity, Hsla, Image, ImageFormat,
-    Subscription, Task, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowOptions,
+    Pixels, PlatformDisplay, Subscription, Task, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowCornerPreference, WindowOptions,
 };
 use gpui_platform::application;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+pub(super) const WINDOW_WIDTH: f32 = 820.0;
+pub(super) const TITLE_BAR_HEIGHT: f32 = 42.0;
+pub(super) const STATUS_BAR_HEIGHT: f32 = 30.0;
+// `visible_bounds()` already excludes the taskbar / Dock / menu bar, so only a small
+// breathing margin is needed before clamping on compact displays.
+const SCREEN_VERTICAL_MARGIN: f32 = 8.0;
+
+fn estimated_initial_height() -> f32 {
+    if platform::SUPPORTS_ADMIN_LOCK_SERVICE && platform::is_process_elevated() {
+        734.0
+    } else {
+        642.0
+    }
+}
 
 pub fn run(options: LaunchOptions) -> Result<(), String> {
     let _platform_session = PlatformSession::init()?;
@@ -41,7 +57,11 @@ pub fn run(options: LaunchOptions) -> Result<(), String> {
             Theme::set_global(dashboard_theme(), cx);
 
             let options_for_view = Rc::clone(&options_cell);
-            let bounds = Bounds::centered(None, size(px(820.), px(756.)), cx);
+            let initial_height = estimated_initial_height();
+            let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(initial_height)), cx);
+            // Always open hidden first so GPUI completes its synchronous initial layout/measure
+            // pass offscreen, letting us resize and re-center to the exact content height before
+            // the window is ever revealed (zero resize flash).
             let dashboard_window = match cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -51,10 +71,13 @@ pub fn run(options: LaunchOptions) -> Result<(), String> {
                         traffic_light_position: Some(point(px(14.), px(15.))),
                     }),
                     window_background: WindowBackgroundAppearance::Opaque,
-                    window_min_size: Some(size(px(720.), px(620.))),
+                    window_corner_preference: WindowCornerPreference::Round,
+                    is_resizable: false,
+                    is_minimizable: true,
+                    window_min_size: None,
                     app_id: Some("Nolux".to_string()),
-                    show: !autostart,
-                    focus: !autostart,
+                    show: false,
+                    focus: false,
                     ..Default::default()
                 },
                 move |window, cx| {
@@ -101,13 +124,16 @@ pub fn run(options: LaunchOptions) -> Result<(), String> {
                 }
             }
 
+            let _ = dashboard_window.update(cx, |this, window, cx| {
+                this.prepare_initial_geometry_and_reveal(!autostart, initial_height, window, cx);
+            });
+
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
                 }
             })
             .detach();
-            cx.activate(!autostart);
         });
 
     if let Some(error) = startup_error.borrow_mut().take() {
@@ -144,6 +170,8 @@ pub(super) struct Dashboard {
     pub(super) last_event: String,
     pub(super) output_report: String,
     last_black_refresh: Instant,
+    last_display_poll: Instant,
+    blackout_rebuild_retries: u8,
     next_black_attempt: Option<Instant>,
     pub(super) display_layout: Vec<(i32, i32, i32, i32)>,
     pub(super) config: Config,
@@ -151,7 +179,10 @@ pub(super) struct Dashboard {
     pub(super) logo_image: Arc<Image>,
     pub(super) timeout_input: Entity<InputState>,
     pub(super) downgrade_confirm: Entity<ConfirmButtonState>,
+    pub(super) measured_body_height: Rc<Cell<Option<f32>>>,
+    applied_window_height: Option<f32>,
     smoke_started: Option<Instant>,
+    _reveal_task: Option<Task<()>>,
     _tick_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -226,6 +257,11 @@ impl Dashboard {
             }
         };
 
+        let display_sub = cx.observe_window_display(window, |this, window, cx| {
+            this.reconcile_display_layout(window, cx);
+            cx.notify();
+        });
+
         let tick_task = cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor()
                 .timer(Duration::from_millis(100))
@@ -244,14 +280,14 @@ impl Dashboard {
                     .as_ref()
                     .is_some_and(InstanceGuard::take_reveal_requested)
                 {
-                    this.reveal_dashboard(window);
+                    this.reveal_dashboard(window, cx);
                     this.last_event = "已唤醒当前运行中的控制面板".to_string();
                 }
 
                 if let Some(cmd) = this.tray.as_ref().and_then(TrayController::take_command) {
                     match cmd {
                         TrayCommand::Show => {
-                            this.reveal_dashboard(window);
+                            this.reveal_dashboard(window, cx);
                             this.last_event = "已恢复控制面板".to_string();
                         }
                         TrayCommand::BlackNow => {
@@ -279,7 +315,7 @@ impl Dashboard {
                     }
                 }
 
-                this.tick(window);
+                this.tick(window, cx);
                 if this
                     .smoke_started
                     .is_some_and(|started| started.elapsed() >= Duration::from_secs(6))
@@ -311,6 +347,8 @@ impl Dashboard {
             last_event,
             output_report: platform::DEFAULT_OUTPUT_REPORT.to_string(),
             last_black_refresh: Instant::now(),
+            last_display_poll: Instant::now(),
+            blackout_rebuild_retries: 0,
             next_black_attempt: None,
             display_layout: display_layout(),
             config,
@@ -321,9 +359,12 @@ impl Dashboard {
             )),
             timeout_input,
             downgrade_confirm,
+            measured_body_height: Rc::new(Cell::new(None)),
+            applied_window_height: None,
             smoke_started: smoke_test.then(Instant::now),
+            _reveal_task: None,
             _tick_task: tick_task,
-            _subscriptions: vec![timeout_sub, downgrade_sub],
+            _subscriptions: vec![timeout_sub, downgrade_sub, display_sub],
         }
     }
 
@@ -345,7 +386,248 @@ impl Dashboard {
         };
     }
 
-    fn tick(&mut self, window: &mut Window) {
+    fn desired_window_height(&self, window: &Window, cx: &App) -> Option<f32> {
+        let body_h = self.measured_body_height.get()?;
+        if !body_h.is_finite() || body_h <= 0.0 {
+            return None;
+        }
+        let natural_h = (TITLE_BAR_HEIGHT + body_h + STATUS_BAR_HEIGHT).ceil();
+        let max_h = window
+            .display(cx)
+            .map(|d| (d.visible_bounds().size.height.as_f32() - SCREEN_VERTICAL_MARGIN).max(420.0))
+            .unwrap_or(960.0);
+        Some(natural_h.clamp(320.0, max_h))
+    }
+
+    fn centered_bounds_for_height(
+        window: &Window,
+        height: f32,
+        cx: &App,
+    ) -> Option<(Rc<dyn PlatformDisplay>, Bounds<Pixels>)> {
+        let display = window.display(cx).or_else(|| cx.primary_display())?;
+        let full = display.bounds();
+        let vis = display.visible_bounds();
+        let vis_local_x = (vis.origin.x - full.origin.x).as_f32().max(0.0);
+        let vis_local_y = (vis.origin.y - full.origin.y).as_f32().max(0.0);
+        let origin_x = vis_local_x + ((vis.size.width.as_f32() - WINDOW_WIDTH) * 0.5).max(0.0);
+        let origin_y = vis_local_y + ((vis.size.height.as_f32() - height) * 0.5).max(0.0);
+        Some((
+            display,
+            Bounds::new(
+                point(px(origin_x.round()), px(origin_y.round())),
+                size(px(WINDOW_WIDTH), px(height)),
+            ),
+        ))
+    }
+
+    fn apply_centered_bounds(window: &mut Window, height: f32, cx: &App) {
+        if let Some((display, bounds)) = Self::centered_bounds_for_height(window, height, cx) {
+            if !window.set_bounds_on_display(display.as_ref(), bounds, false) {
+                window.resize(bounds.size);
+                window.move_on_display(display.as_ref(), bounds.origin);
+            }
+        } else {
+            window.resize(size(px(WINDOW_WIDTH), px(height)));
+        }
+    }
+
+    fn apply_anchored_height(window: &mut Window, height: f32, cx: &App) {
+        let target_size = size(px(WINDOW_WIDTH), px(height));
+        let Some(display) = window.display(cx) else {
+            window.resize(target_size);
+            return;
+        };
+        let full = display.bounds();
+        let vis = display.visible_bounds();
+        let vis_local_y = (vis.origin.y - full.origin.y).as_f32().max(0.0);
+        let vis_bottom = vis_local_y + vis.size.height.as_f32();
+        let current = window.bounds();
+        let mut origin_y = current.origin.y.as_f32();
+        let overflowed = origin_y + height > vis_bottom;
+        if overflowed {
+            origin_y = (vis_bottom - height).max(vis_local_y);
+        }
+
+        if cfg!(target_os = "macos") {
+            // macOS `setContentSize:` anchors the bottom-left corner, so explicitly
+            // re-pin the top-left corner right after resizing so the title bar stays put.
+            window.resize(target_size);
+            window.move_on_display(
+                display.as_ref(),
+                point(current.origin.x, px(origin_y.round())),
+            );
+        } else if overflowed {
+            let bounds = Bounds::new(
+                point(current.origin.x, px(origin_y.round())),
+                target_size,
+            );
+            if !window.set_bounds_on_display(display.as_ref(), bounds, false) {
+                window.resize(target_size);
+            }
+        } else {
+            // Windows `SetWindowPos(..., SWP_NOMOVE)` keeps top-left anchored natively.
+            window.resize(target_size);
+        }
+    }
+
+    fn sync_auto_height(&mut self, window: &mut Window, cx: &App) {
+        let Some(desired_h) = self.desired_window_height(window, cx) else {
+            return;
+        };
+        if self
+            .applied_window_height
+            .is_some_and(|applied| (applied - desired_h).abs() < 1.0)
+        {
+            return;
+        }
+        self.applied_window_height = Some(desired_h);
+        Self::apply_anchored_height(window, desired_h, cx);
+    }
+
+    fn prepare_initial_geometry_and_reveal(
+        &mut self,
+        should_show: bool,
+        fallback_height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let exact_h = self
+            .desired_window_height(window, cx)
+            .unwrap_or(fallback_height);
+        self.applied_window_height = Some(exact_h);
+
+        if !should_show {
+            Self::apply_centered_bounds(window, exact_h, cx);
+            return;
+        }
+
+        // Zero-flash startup reveal:
+        // 1. Cloak the window in DWM (`DWMWA_CLOAK`) so Windows will not composite it yet.
+        // 2. Atomically resize & re-center to the exact measured height while hidden/cloaked.
+        // 3. On Windows, logically show while cloaked and force a synchronous paint at the
+        //    exact final swapchain size; uncloak only after the final frame is presented.
+        // 4. On macOS, let the offscreen frame settle first, then orderFront at final size.
+        window.set_cloaked(true);
+        Self::apply_centered_bounds(window, exact_h, cx);
+        if cfg!(target_os = "windows") {
+            window.show();
+            window.refresh();
+            window.paint_now();
+        }
+
+        let reveal_task = cx.spawn_in(window, async move |this, cx| {
+            // Yield once so queued `SetWindowPos` / `ShowWindow` / `paint_now` (or AppKit
+            // `setContentSize:` / `setFrameTopLeftPoint:`) have executed in FIFO order.
+            let needs_second_pass = this
+                .update_in(cx, |this, window, cx| {
+                    if let Some(updated_h) = this.desired_window_height(window, cx) {
+                        if this
+                            .applied_window_height
+                            .is_none_or(|applied| (applied - updated_h).abs() >= 1.0)
+                        {
+                            this.applied_window_height = Some(updated_h);
+                            Self::apply_centered_bounds(window, updated_h, cx);
+                            if cfg!(target_os = "windows") {
+                                window.refresh();
+                                window.paint_now();
+                            }
+                            return true;
+                        }
+                    }
+                    false
+                })
+                .unwrap_or(false);
+
+            if cfg!(target_os = "windows") {
+                // Give DWM one VSync (~16–24ms) to commit the painted DirectComposition visual
+                // before uncloaking so the very first visible pixel is already at final size.
+                let settle_ms = if needs_second_pass { 32 } else { 20 };
+                cx.background_executor()
+                    .timer(Duration::from_millis(settle_ms))
+                    .await;
+                let _ = this.update_in(cx, |_this, window, cx| {
+                    window.set_cloaked(false);
+                    cx.activate(true);
+                });
+            } else {
+                if needs_second_pass {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(16))
+                        .await;
+                }
+                let _ = this.update_in(cx, |_this, window, cx| {
+                    window.refresh();
+                    platform::show_window(window);
+                    cx.activate(true);
+                });
+            }
+        });
+        self._reveal_task = Some(reveal_task);
+    }
+
+    fn reconcile_display_layout(&mut self, window: &mut Window, cx: &App) {
+        self.last_display_poll = Instant::now();
+        let new_layout = display_layout();
+        if new_layout == self.display_layout {
+            return;
+        }
+        let prev_count = self.display_layout.len();
+        let new_count = new_layout.len();
+        self.display_layout = new_layout;
+
+        // Re-evaluate auto-height whenever display topology or work area changes.
+        self.applied_window_height = None;
+        self.sync_auto_height(window, cx);
+
+        if self.state.is_active() {
+            self.rebuild_blackout_for_display_change();
+        } else {
+            self.output_report = platform::DEFAULT_OUTPUT_REPORT.to_string();
+            let count = new_count.max(1);
+            self.last_event = if new_count > prev_count {
+                format!("检测到显示器接入 · 当前 {count} 块显示器")
+            } else if new_count < prev_count {
+                format!("检测到显示器移除 · 当前 {count} 块显示器")
+            } else {
+                format!("显示器布局已更新 · 当前 {count} 块显示器")
+            };
+        }
+    }
+
+    fn rebuild_blackout_for_display_change(&mut self) {
+        let old = self.blackout.take();
+        match Blackout::rebuild(old) {
+            Ok(blackout) => {
+                self.output_report = blackout.report();
+                self.blackout = Some(blackout);
+                self.input.on_blackout_entered();
+                let (_, last_input) = self.input.peek_now_and_last_input();
+                self.state.mark_entered(last_input);
+                self.display_layout = display_layout();
+                self.blackout_rebuild_retries = 0;
+                self.last_black_refresh = Instant::now();
+                let count = self.display_layout.len().max(1);
+                self.last_event = format!("显示器布局变化（{count} 块）· 黑屏表面已重建");
+            }
+            Err(error) => {
+                // DisplayPort / USB-C docks can momentarily report 0 outputs or reset DXGI
+                // during hotplug; retry up to 6 times (3s) before exiting blackout.
+                self.blackout_rebuild_retries = self.blackout_rebuild_retries.saturating_add(1);
+                if self.blackout_rebuild_retries < 6 {
+                    self.last_event = format!("显示器热插拔中，正在重建黑屏表面… ({error})");
+                } else {
+                    self.last_event = format!("显示器变化后黑屏失败：{error}");
+                    self.exit_blackout();
+                }
+            }
+        }
+    }
+
+    fn tick(&mut self, window: &mut Window, cx: &App) {
+        self.sync_auto_height(window, cx);
+        if self.last_display_poll.elapsed() >= Duration::from_millis(500) {
+            self.reconcile_display_layout(window, cx);
+        }
         if !self.state.is_active()
             && platform::is_window_minimized(window)
             && platform::is_window_visible(window)
@@ -429,28 +711,23 @@ impl Dashboard {
             Action::None => {}
         }
 
-        if self.state.is_active() && self.last_black_refresh.elapsed() >= Duration::from_secs(1) {
-            if display_layout() != self.display_layout {
-                self.blackout = None;
-                match Blackout::new() {
-                    Ok(blackout) => {
-                        self.output_report = blackout.report();
-                        self.blackout = Some(blackout);
-                        self.input.on_blackout_entered();
-                        let (_, last_input) = self.input.peek_now_and_last_input();
-                        self.state.mark_entered(last_input);
-                        self.display_layout = display_layout();
-                        self.last_event = "显示器布局变化 · 黑屏表面已重建".to_string();
+        if self.state.is_active()
+            && self.last_black_refresh.elapsed() >= Duration::from_millis(500)
+        {
+            if self.blackout.is_none() {
+                self.rebuild_blackout_for_display_change();
+            } else if let Some(blackout) = &self.blackout {
+                match blackout.refresh() {
+                    Ok(()) => {
+                        self.blackout_rebuild_retries = 0;
                     }
-                    Err(error) => {
-                        self.last_event = format!("显示器变化后黑屏失败：{error}");
+                    Err(RefreshError::SurfaceLost(_)) => {
+                        self.rebuild_blackout_for_display_change();
+                    }
+                    Err(RefreshError::ExternallyClosed(error)) => {
+                        self.last_event = error;
                         self.exit_blackout();
                     }
-                }
-            } else if let Some(blackout) = &self.blackout {
-                if let Err(error) = blackout.refresh() {
-                    self.last_event = error;
-                    self.exit_blackout();
                 }
             }
             self.last_black_refresh = Instant::now();
@@ -470,6 +747,8 @@ impl Dashboard {
                 self.state.mark_entered(last_input);
                 self.last_event = event;
                 self.last_black_refresh = Instant::now();
+                self.last_display_poll = Instant::now();
+                self.blackout_rebuild_retries = 0;
                 self.next_black_attempt = None;
                 self.display_layout = display_layout();
             }
@@ -484,16 +763,18 @@ impl Dashboard {
 
     fn exit_blackout(&mut self) {
         self.blackout = None;
+        self.blackout_rebuild_retries = 0;
         self.input.on_blackout_exited();
         let (now, last_input) = self.input.peek_now_and_last_input();
         self.state.reset_idle(now, last_input);
         self.last_black_refresh = Instant::now();
     }
 
-    fn reveal_dashboard(&mut self, window: &mut Window) {
+    fn reveal_dashboard(&mut self, window: &mut Window, cx: &App) {
         if self.state.is_active() {
             self.exit_blackout();
         }
+        self.sync_auto_height(window, cx);
         platform::show_window(window);
     }
 

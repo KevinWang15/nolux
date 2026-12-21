@@ -5,6 +5,7 @@ use super::session::{
     to_wide,
 };
 use crate::config::Config;
+use crate::platform::RefreshError;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
@@ -221,9 +222,26 @@ pub fn run_lock_worker() -> i32 {
                 append_lock_log(&format!(
                     "lock-worker exited blackout on '{attached_desktop_name}' (wnd={wake_from_wnd} input={wake_from_input} cursor={wake_from_cursor})"
                 ));
-            } else if last_black_refresh.elapsed() >= Duration::from_secs(1) {
+            } else if last_black_refresh.elapsed() >= Duration::from_millis(500) {
                 let new_layout = display_layout();
-                if new_layout != current_layout {
+                let mut needs_rebuild = new_layout != current_layout;
+                if !needs_rebuild {
+                    match active.refresh_topmost() {
+                        Ok(()) => {}
+                        Err(RefreshError::SurfaceLost(error)) => {
+                            append_lock_log(&format!(
+                                "lock-worker surface lost on '{attached_desktop_name}' ({error}); rebuilding"
+                            ));
+                            needs_rebuild = true;
+                        }
+                        Err(RefreshError::ExternallyClosed(error)) => {
+                            append_lock_log(&format!("lock-worker blackout refresh failed: {error}"));
+                            blackout = None;
+                            next_black_attempt = Some(Instant::now() + Duration::from_secs(10));
+                        }
+                    }
+                }
+                if needs_rebuild {
                     blackout = None;
                     match enter_lock_blackout(&started_at) {
                         Ok(session) => {
@@ -239,13 +257,10 @@ pub fn run_lock_worker() -> i32 {
                             append_lock_log(&format!(
                                 "lock-worker failed to rebuild blackout: {error}"
                             ));
-                            next_black_attempt = Some(Instant::now() + Duration::from_secs(10));
+                            current_layout = new_layout;
+                            next_black_attempt = Some(Instant::now() + Duration::from_secs(1));
                         }
                     }
-                } else if let Err(error) = active.refresh_topmost() {
-                    append_lock_log(&format!("lock-worker blackout refresh failed: {error}"));
-                    blackout = None;
-                    next_black_attempt = Some(Instant::now() + Duration::from_secs(10));
                 }
                 last_black_refresh = Instant::now();
             }

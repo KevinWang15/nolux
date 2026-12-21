@@ -29,6 +29,7 @@ pub struct WindowTitleBar {
     trailing: Option<AnyElement>,
     height: Pixels,
     show_controls: bool,
+    show_maximize: bool,
     preview_mode: bool,
     bordered: bool,
     style: StyleRefinement,
@@ -50,6 +51,7 @@ impl WindowTitleBar {
             trailing: None,
             height: px(38.),
             show_controls: true,
+            show_maximize: true,
             preview_mode: false,
             bordered: true,
             style: StyleRefinement::default(),
@@ -104,6 +106,12 @@ impl WindowTitleBar {
         self
     }
 
+    /// Toggles the maximize/restore button in the caption cluster (default `true`).
+    pub fn show_maximize(mut self, show: bool) -> Self {
+        self.show_maximize = show;
+        self
+    }
+
     /// Renders in non-destructive preview mode (for embedding inside playground cards without
     /// actually closing/minimizing the host window or attaching top-level hit-test areas).
     pub fn preview_mode(mut self, preview: bool) -> Self {
@@ -146,10 +154,11 @@ impl RenderOnce for WindowTitleBar {
             .when_some(self.center, |el, center| el.child(center));
 
         if !preview {
+            let allow_maximize = self.show_maximize;
             drag_region = drag_region.window_control_area(WindowControlArea::Drag);
             if !os_handles && !is_macos {
-                drag_region = drag_region.on_mouse_down(MouseButton::Left, |ev, window, _| {
-                    if ev.click_count >= 2 {
+                drag_region = drag_region.on_mouse_down(MouseButton::Left, move |ev, window, _| {
+                    if allow_maximize && ev.click_count >= 2 {
                         window.zoom_window();
                     } else {
                         window.start_window_move();
@@ -216,7 +225,7 @@ impl RenderOnce for WindowTitleBar {
                     .h_full()
                     .flex_shrink_0()
                     .child(min_btn)
-                    .child(max_btn)
+                    .when(self.show_maximize, |el| el.child(max_btn))
                     .child(close_btn),
             )
         } else {

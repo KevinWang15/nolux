@@ -1,12 +1,14 @@
 use super::theme::{format_timeout_label, ACCENT_AMBER, ACCENT_EMERALD};
-use super::{Dashboard, StatusSummary, TIMEOUT_PRESETS};
+use super::{
+    Dashboard, StatusSummary, STATUS_BAR_HEIGHT, TIMEOUT_PRESETS, TITLE_BAR_HEIGHT, WINDOW_WIDTH,
+};
 use crate::config::parse_timeout_seconds;
 use crate::platform;
 use crate::state::Suppression;
 use gpui::components::*;
 use gpui::icons::{lucide_icon, IconSize, LucideIcon};
 use gpui::{
-    div, img, linear_color_stop, linear_gradient, prelude::*, px, rgb, Context, Focusable,
+    canvas, div, img, linear_color_stop, linear_gradient, prelude::*, px, rgb, Context, Focusable,
     FontWeight, Hsla, IntoElement, KeyDownEvent, MouseButton, Render, SharedString, Window,
 };
 
@@ -60,7 +62,8 @@ impl Dashboard {
         };
 
         window_title_bar()
-            .height(px(42.))
+            .height(px(TITLE_BAR_HEIGHT))
+            .show_maximize(false)
             .bg(theme.popover)
             .leading(
                 h_stack()
@@ -598,7 +601,7 @@ impl Dashboard {
             .divided()
             .child(
                 setting_row("无操作阈值")
-                    .py(px(8.))
+                    .py(px(7.))
                     .description(if platform::SUPPORTS_ADMIN_LOCK_SERVICE {
                         "预设或输入自定义秒数（桌面与锁屏共用）"
                     } else {
@@ -608,7 +611,7 @@ impl Dashboard {
             )
             .child(
                 setting_row("自动黑屏")
-                    .py(px(8.))
+                    .py(px(7.))
                     .description(if platform::SUPPORTS_ADMIN_LOCK_SERVICE {
                         "关闭后暂停自动倒计时（含锁屏保护），但仍可随时手动黑屏"
                     } else {
@@ -625,7 +628,7 @@ impl Dashboard {
             )
             .child(
                 setting_row("开机自动启动")
-                    .py(px(8.))
+                    .py(px(7.))
                     .description(if !platform::SUPPORTS_ADMIN_LOCK_SERVICE {
                         "登录后自动驻留顶部菜单栏（LaunchAgents，无需管理员）"
                     } else if self.elevated {
@@ -645,7 +648,7 @@ impl Dashboard {
             rows = rows
                 .child(
                     setting_row("Win+L 锁屏保护服务")
-                        .py(px(8.))
+                        .py(px(7.))
                         .description(self.lock_service_status.description())
                         .control(
                             toggle(
@@ -660,7 +663,7 @@ impl Dashboard {
                 )
                 .child(
                     setting_row("锁屏时保持显示信号")
-                        .py(px(8.))
+                        .py(px(7.))
                         .description(
                             "将交流锁屏熄屏超时设为“从不”，用 0 nit 替代显示器休眠（关闭或卸载服务时自动恢复）",
                         )
@@ -776,7 +779,7 @@ impl Dashboard {
 
         div()
             .w_full()
-            .h(px(30.))
+            .h(px(STATUS_BAR_HEIGHT))
             .px(px(14.))
             .flex()
             .flex_row()
@@ -829,6 +832,8 @@ impl Render for Dashboard {
             remaining_ms as f32 / self.state.timeout_ms().max(1) as f32
         };
 
+        let measured_body_height = self.measured_body_height.clone();
+
         div()
             .id("nolux-root")
             .size_full()
@@ -854,17 +859,37 @@ impl Render for Dashboard {
                     .w_full()
                     .overflow_y_scroll()
                     .child(
-                        container()
-                            .max_width(MaxWidth::Custom(px(820.)))
-                            .padding_x(px(20.))
-                            .py(px(12.))
+                        div()
+                            .relative()
+                            .w_full()
                             .child(
-                                v_stack()
-                                    .spacing(px(10.))
-                                    .child(self.render_hero_stage(&theme, &status, progress, cx))
-                                    .child(self.render_mode_banner(&theme, cx))
-                                    .child(self.render_preferences_card(&theme, window, cx))
-                                    .child(self.render_output_bar(&theme, cx)),
+                                container()
+                                    .max_width(MaxWidth::Custom(px(WINDOW_WIDTH)))
+                                    .padding_x(px(20.))
+                                    .py(px(10.))
+                                    .child(
+                                        v_stack()
+                                            .spacing(px(10.))
+                                            .child(self.render_hero_stage(
+                                                &theme, &status, progress, cx,
+                                            ))
+                                            .child(self.render_mode_banner(&theme, cx))
+                                            .child(self.render_preferences_card(
+                                                &theme, window, cx,
+                                            ))
+                                            .child(self.render_output_bar(&theme, cx)),
+                                    ),
+                            )
+                            .child(
+                                canvas(
+                                    move |bounds, _window, _cx| {
+                                        measured_body_height
+                                            .set(Some(bounds.size.height.as_f32()));
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
                             ),
                     ),
             )

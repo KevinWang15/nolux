@@ -1,4 +1,5 @@
 use super::session::to_wide;
+use crate::platform::RefreshError;
 use windows::core::{w, Error, Interface, PCWSTR};
 use windows::Win32::Foundation::{
     BOOL, COLORREF, ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, RECT,
@@ -153,11 +154,25 @@ impl Blackout {
         })
     }
 
-    pub fn refresh(&self) -> Result<(), String> {
+    pub fn rebuild(mut previous: Option<Self>) -> Result<Self, String> {
+        let saved_foreground = previous
+            .as_mut()
+            .and_then(|old| old.previous_foreground.take());
+        drop(previous);
+        let mut rebuilt = Self::new()?;
+        if saved_foreground.is_some() {
+            rebuilt.previous_foreground = saved_foreground;
+        }
+        Ok(rebuilt)
+    }
+
+    pub fn refresh(&self) -> Result<(), RefreshError> {
         for surface in &self.surfaces {
             unsafe {
                 if !IsWindow(surface.hwnd).as_bool() || !IsWindowVisible(surface.hwnd).as_bool() {
-                    return Err("黑屏窗口已被外部关闭".to_string());
+                    return Err(RefreshError::ExternallyClosed(
+                        "黑屏窗口已被外部关闭".to_string(),
+                    ));
                 }
                 self.context
                     .ClearRenderTargetView(&surface.target, &[0.0, 0.0, 0.0, 1.0]);
@@ -165,13 +180,13 @@ impl Blackout {
                     .swapchain
                     .Present(0, DXGI_PRESENT(0))
                     .ok()
-                    .map_err(|e| format!("黑屏刷新失败：{e}"))?;
+                    .map_err(|e| RefreshError::SurfaceLost(format!("黑屏刷新失败：{e}")))?;
             }
         }
         Ok(())
     }
 
-    pub fn refresh_topmost(&self) -> Result<(), String> {
+    pub fn refresh_topmost(&self) -> Result<(), RefreshError> {
         self.refresh()?;
         for surface in &self.surfaces {
             unsafe {
@@ -308,10 +323,12 @@ fn create_surface(
 }
 
 pub fn display_layout() -> Vec<(i32, i32, i32, i32)> {
-    enumerate_monitors()
+    let mut layout: Vec<(i32, i32, i32, i32)> = enumerate_monitors()
         .into_iter()
         .map(|rect| (rect.left, rect.top, rect.right, rect.bottom))
-        .collect()
+        .collect();
+    layout.sort_unstable();
+    layout
 }
 
 fn enumerate_monitors() -> Vec<RECT> {

@@ -223,6 +223,7 @@ impl TrayController {
 }
 
 pub fn show_window(window: &mut Window) {
+    window.set_cloaked(false);
     if let Some(hwnd) = native_hwnd(window) {
         unsafe {
             if IsIconic(hwnd).as_bool() {

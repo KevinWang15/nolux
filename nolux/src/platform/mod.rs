@@ -96,6 +96,14 @@ pub enum DowngradeResult {
     Failed(String),
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RefreshError {
+    /// A blackout surface window was externally hidden or closed.
+    ExternallyClosed(String),
+    /// The GPU/display surface was lost (e.g. monitor hotplug or DXGI device reset) and should be rebuilt.
+    SurfaceLost(String),
+}
+
 pub struct LaunchOptions {
     pub autostart: bool,
     pub smoke_test: bool,

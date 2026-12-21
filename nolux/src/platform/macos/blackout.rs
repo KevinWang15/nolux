@@ -7,6 +7,7 @@
 //!   `0.0` via `DisplayServices` and restore the exact previous brightness on wake.
 
 use block2::RcBlock;
+use crate::platform::RefreshError;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, MainThreadOnly};
@@ -378,9 +379,14 @@ impl Blackout {
         })
     }
 
-    pub fn refresh(&self) -> Result<(), String> {
+    pub fn rebuild(previous: Option<Self>) -> Result<Self, String> {
+        drop(previous);
+        Self::new()
+    }
+
+    pub fn refresh(&self) -> Result<(), RefreshError> {
         for surface in &self.surfaces {
-            present_zero_frame(&self.queue, &surface.layer)?;
+            present_zero_frame(&self.queue, &surface.layer).map_err(RefreshError::SurfaceLost)?;
             surface.window.setLevel(NSScreenSaverWindowLevel);
             surface.window.orderFrontRegardless();
         }
@@ -479,7 +485,7 @@ pub fn display_layout() -> Vec<(i32, i32, i32, i32)> {
     let Some(mtm) = MainThreadMarker::new() else {
         return Vec::new();
     };
-    NSScreen::screens(mtm)
+    let mut layout: Vec<(i32, i32, i32, i32)> = NSScreen::screens(mtm)
         .iter()
         .map(|screen| {
             let frame = screen.frame();
@@ -490,5 +496,7 @@ pub fn display_layout() -> Vec<(i32, i32, i32, i32)> {
                 (frame.origin.y + frame.size.height).round() as i32,
             )
         })
-        .collect()
+        .collect();
+    layout.sort_unstable();
+    layout
 }
