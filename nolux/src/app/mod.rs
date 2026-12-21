@@ -1,3 +1,4 @@
+mod eclipse;
 mod theme;
 mod view;
 
@@ -181,6 +182,10 @@ pub(super) struct Dashboard {
     pub(super) downgrade_confirm: Entity<ConfirmButtonState>,
     pub(super) measured_body_height: Rc<Cell<Option<f32>>>,
     applied_window_height: Option<f32>,
+    pub(super) preview_eclipse: bool,
+    pub(super) dial_visual: Option<f32>,
+    pub(super) dial_last_frame: Option<Instant>,
+    pub(super) ui_epoch: Instant,
     smoke_started: Option<Instant>,
     _reveal_task: Option<Task<()>>,
     _tick_task: Task<()>,
@@ -361,6 +366,10 @@ impl Dashboard {
             downgrade_confirm,
             measured_body_height: Rc::new(Cell::new(None)),
             applied_window_height: None,
+            preview_eclipse: false,
+            dial_visual: None,
+            dial_last_frame: None,
+            ui_epoch: Instant::now(),
             smoke_started: smoke_test.then(Instant::now),
             _reveal_task: None,
             _tick_task: tick_task,
@@ -1025,7 +1034,8 @@ impl Dashboard {
             StatusSummary {
                 label: "已暂停",
                 eyebrow: "自动保护已暂停",
-                countdown: "— —".to_string(),
+                // Frozen at the full threshold: resuming restarts the countdown from here.
+                countdown: format_countdown(self.state.timeout_ms()),
                 badge_color: BadgeColor::Amber,
                 tone: StatusTone::Warning,
                 accent: rgb(ACCENT_AMBER).into(),

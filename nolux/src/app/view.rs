@@ -1,3 +1,4 @@
+use super::eclipse::EclipseDial;
 use super::theme::{format_timeout_label, ACCENT_AMBER, ACCENT_EMERALD};
 use super::{
     Dashboard, StatusSummary, STATUS_BAR_HEIGHT, TIMEOUT_PRESETS, TITLE_BAR_HEIGHT, WINDOW_WIDTH,
@@ -11,8 +12,55 @@ use gpui::{
     canvas, div, img, linear_color_stop, linear_gradient, prelude::*, px, rgb, Context, Focusable,
     FontWeight, Hsla, IntoElement, KeyDownEvent, MouseButton, Render, SharedString, Window,
 };
+use std::time::Instant;
 
 impl Dashboard {
+    /// Builds the eclipse dial for this frame, easing the moon toward its target position so
+    /// countdown resets, hover previews and state changes glide instead of jumping.
+    fn eclipse_dial(
+        &mut self,
+        theme: &Theme,
+        status: &StatusSummary,
+        remaining_ms: u32,
+        window: &mut Window,
+    ) -> EclipseDial {
+        let target = if self.state.is_active() || self.preview_eclipse {
+            0.0
+        } else if self.state.is_paused() {
+            1.0
+        } else {
+            (remaining_ms as f32 / self.state.timeout_ms().max(1) as f32).clamp(0.0, 1.0)
+        };
+
+        let now = Instant::now();
+        let visible = platform::is_window_visible(window);
+        match (self.dial_visual, self.dial_last_frame) {
+            (Some(current), Some(last)) if visible => {
+                let dt = now.duration_since(last).as_secs_f32().min(0.5);
+                let k = 1.0 - (-dt / 0.16).exp();
+                let next = current + (target - current) * k;
+                self.dial_visual = Some(next);
+                // Only drive extra frames during visible transitions; steady countdown progress
+                // is already redrawn by the 100 ms tick, and a hidden window never animates.
+                if (target - next).abs() > 0.004 {
+                    window.request_animation_frame();
+                }
+            }
+            _ => self.dial_visual = Some(target),
+        }
+        self.dial_last_frame = Some(now);
+
+        EclipseDial {
+            fraction: self.dial_visual.unwrap_or(target),
+            accent: status.accent,
+            track: theme.border.opacity(0.9),
+            tick: theme.muted_foreground,
+            face: rgb(0x05_08_0c).into(),
+            moon: rgb(0x03_05_08).into(),
+            breathe_phase: (self.ui_epoch.elapsed().as_secs_f32() / 4.2).fract(),
+            live: self.is_monitoring() && !self.preview_eclipse,
+        }
+    }
     fn capability_chip(
         &self,
         label: &'static str,
@@ -104,11 +152,17 @@ impl Dashboard {
         &self,
         theme: &Theme,
         status: &StatusSummary,
-        progress: f32,
+        dial: EclipseDial,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let is_monitoring = self.is_monitoring();
-        let eyebrow_icon = if self.state.is_active() {
+        let previewing = self.preview_eclipse && !self.state.is_active();
+        let reason: &'static str = if previewing {
+            "点击即刻进入全食 · 任意键鼠唤醒"
+        } else {
+            self.current_reason()
+        };
+        let eyebrow_icon = if self.state.is_active() || previewing {
             LucideIcon::Moon
         } else if self.state.is_paused() {
             LucideIcon::Pause
@@ -141,18 +195,17 @@ impl Dashboard {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(12.))
-                    .px(px(20.))
-                    .pt(px(15.))
-                    .pb(px(13.))
+                    .px(px(18.))
+                    .py(px(14.))
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
                             .justify_between()
-                            .gap(px(20.))
+                            .gap(px(18.))
                             .w_full()
+                            .child(dial.render(124.))
                             .child(
                                 div()
                                     .flex()
@@ -182,7 +235,11 @@ impl Dashboard {
                                             .line_height(px(52.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .font_features(tabular_numerals())
-                                            .text_color(status.accent)
+                                            .text_color(if self.state.is_paused() {
+                                                status.accent.opacity(0.5)
+                                            } else {
+                                                status.accent
+                                            })
                                             .child(status.countdown.clone()),
                                     )
                                     .child(
@@ -190,7 +247,7 @@ impl Dashboard {
                                             .text_size(px(12.5))
                                             .line_height(px(18.))
                                             .text_color(theme.foreground.opacity(0.86))
-                                            .child(self.current_reason()),
+                                            .child(reason),
                                     )
                                     .child(
                                         h_stack().spacing(px(6.)).mt(px(2.)).child(
@@ -235,21 +292,38 @@ impl Dashboard {
                                     .flex_shrink_0()
                                     .gap(px(8.))
                                     .child(
-                                        button("black-now")
-                                            .primary()
-                                            .full_width(true)
-                                            .size(ComponentSize::Lg)
-                                            .label(match platform::GLOBAL_BLACKOUT_HOTKEY_LABEL {
-                                                Some(hotkey) => format!("立即黑屏  {hotkey}"),
-                                                None => "立即黑屏".to_string(),
-                                            })
-                                            .leading_icon(LucideIcon::Moon)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.enter_blackout(
-                                                    "手动触发 · 立即进入 0 nit 保护".to_string(),
-                                                );
-                                                cx.notify();
-                                            })),
+                                        // Hovering previews the total eclipse on the dial.
+                                        div()
+                                            .id("black-now-hover")
+                                            .w_full()
+                                            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                                if this.preview_eclipse != *hovered {
+                                                    this.preview_eclipse = *hovered;
+                                                    cx.notify();
+                                                }
+                                            }))
+                                            .child(
+                                                button("black-now")
+                                                    .primary()
+                                                    .full_width(true)
+                                                    .size(ComponentSize::Lg)
+                                                    .label(
+                                                        match platform::GLOBAL_BLACKOUT_HOTKEY_LABEL {
+                                                            Some(hotkey) => {
+                                                                format!("立即黑屏  {hotkey}")
+                                                            }
+                                                            None => "立即黑屏".to_string(),
+                                                        },
+                                                    )
+                                                    .leading_icon(LucideIcon::Moon)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.enter_blackout(
+                                                            "手动触发 · 立即进入 0 nit 保护"
+                                                                .to_string(),
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                            ),
                                     )
                                     .child(
                                         h_stack()
@@ -298,12 +372,6 @@ impl Dashboard {
                                             ),
                                     ),
                             ),
-                    )
-                    .child(
-                        progress_bar(progress.clamp(0.0, 1.0) * 100.0)
-                            .animated("countdown-progress")
-                            .size(ComponentSize::Xs)
-                            .color(status.accent),
                     ),
             )
     }
@@ -826,11 +894,7 @@ impl Render for Dashboard {
             let (now, last_input) = self.input.peek_now_and_last_input();
             self.state.remaining_ms(now, last_input)
         };
-        let progress = if self.state.is_active() {
-            0.0
-        } else {
-            remaining_ms as f32 / self.state.timeout_ms().max(1) as f32
-        };
+        let dial = self.eclipse_dial(&theme, &status, remaining_ms, window);
 
         let measured_body_height = self.measured_body_height.clone();
 
@@ -871,7 +935,7 @@ impl Render for Dashboard {
                                         v_stack()
                                             .spacing(px(10.))
                                             .child(self.render_hero_stage(
-                                                &theme, &status, progress, cx,
+                                                &theme, &status, dial, cx,
                                             ))
                                             .child(self.render_mode_banner(&theme, cx))
                                             .child(self.render_preferences_card(
