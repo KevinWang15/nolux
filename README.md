@@ -1,117 +1,135 @@
 <p align="center">
-  <img src="nolux/assets/nolux.png" alt="Nolux Logo" width="112" height="112" />
+  <img src="nolux/assets/nolux.png" alt="Nolux" width="96" height="96" />
 </p>
 
 <h1 align="center">Nolux · 零光</h1>
 
 <p align="center">
-  <strong>True 0-nit HDR / EDR OLED screensaver for Windows and macOS.</strong><br/>
-  Built with Rust, Direct3D 11 / DXGI HDR10, Apple Metal EDR, and GPUI.
+  A 0-nit HDR / EDR OLED screensaver for Windows and macOS, written in Rust with <a href="https://github.com/KevinWang15/gpui">GPUI</a>.
 </p>
 
----
+OLED and Mini-LED displays keep glowing behind standard SDR black windows on an HDR desktop, while deep monitor sleep drops HDMI/DisplayPort links and disrupts multi-monitor layouts, audio devices, and KVM switches. Nolux keeps the display signal alive while driving every connected screen to protocol-level 0-nit black, then wakes on input.
 
-## Why Nolux?
+| | |
+|---|---|
+| **Eclipse Dial & 0-nit blackout**: live countdown, hover totality preview, instant 0-nit black & wake<br>![Eclipse Dial and blackout](docs/demo/eclipse-dial.gif) | **Thresholds & pause**: preset pills, custom seconds (`1–86400`), and one-click pause/resume<br>![Thresholds and pause](docs/demo/timeout-controls.gif) |
+| **Languages**: live switching between English, 中文, and 日本語 with native regional fonts<br>![Languages](docs/demo/languages.gif) | **Admin mode (Windows)**: `Win+L` lock-screen service, display-signal lock policy & two-click downgrade<br>![Admin mode](docs/demo/admin-mode.gif) |
 
-Modern OLED and Mini-LED displays keep glowing when a standard SDR "black" window is stretched over an HDR desktop, or force monitors into deep sleep (breaking multi-monitor layouts, audio devices, and KVM/DisplayPort handshakes). **Nolux** keeps the display signal alive while driving every connected screen to protocol-level **0 nit** pure black—turning OLED pixels completely off—and wakes instantaneously on any mouse or keyboard input without popping its window in your face.
+These are recorded from the real app via `demo/capture_windows.ps1` and `demo/encode_gifs.py` (see [Demo recordings](#demo-recordings)).
 
-## Features
+## Behavior
+
+- **Idle countdown**: choose a preset (`1`, `3`, `5`, `10` min) or any custom threshold in seconds (`1–86400`), pause/resume automatic blackout, or trigger blackout immediately.
+- **Wake handling**: a 0.5 s grace period after entering blackout ignores accidental cursor movement; subsequent mouse or keyboard input exits blackout and returns focus to the previously active window without reopening a hidden dashboard.
+- **Displays & window ordering**: updates automatically when monitors are added, removed, or rearranged while running, and keeps blackout surfaces above floating topmost windows and system chrome.
+- **Tray & login startup**: lives in the Windows system tray or macOS Menu Bar, and starts hidden in the tray when launched at login (`--autostart`).
+- **Languages**: English (default), 简体中文, and 日本語 from the title-bar menu. Dashboard copy, status notices, tray/Menu Bar items, and dialogs update live using native regional fonts (`Segoe UI` / `Microsoft YaHei UI` / `Yu Gothic UI` on Windows; `Helvetica Neue` / `PingFang SC` / `Hiragino Sans` on macOS).
+
+## Platform details
 
 ### Windows
-- **Protocol-Level 0-nit HDR10 (`ST 2084`)**: Renders `R10G10B10A2_UNORM` + `DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020` directly across every connected monitor (with automatic SDR fallback and WARP fallback).
-- **Optional Admin Mode (Zero-Friction Standard Mode by Default)**:
-  - **Standard Mode (No Admin / No UAC)**: Desktop 0-nit blackout, fullscreen game/video suppression (`SHQueryUserNotificationState`), `HKCU\Run` login autostart, system tray integration.
-  - **Admin Full Mode (One-Click Permanent Upgrade)**: Elevates once via UAC, installs and starts the `LocalSystem` lock-screen service (`NoluxService`), migrates autostart to an elevated Scheduled Task (zero UAC on login), and cleanly terminates all lingering non-admin processes. Unlocks:
-    - **`Win+L` Lock-Screen 0-nit Protection**: Spawns an isolated Win32 + DXGI HDR10 worker with `TokenUIAccess = 1` that tracks whichever locked desktop is active (`WinSta0\Default` Lock Screen Curtain and `WinSta0\Winlogon` Sign-In screen)—no legacy `.scr` screensaver hacks.
-    - **Keep Display Signal on Lock**: Optionally overrides Windows' hidden 60-second AC `VIDEOCONLOCK` timeout (queried via `powercfg /qh`) while active and restores your original system value when disabled or uninstalled.
-    - **Windowed Video Suppression**: Background non-blocking `powercfg /requests` detection so windowed videos never trigger blackout.
-  - **Safe Downgrade**: Two-click confirmation cleanly uninstalls `NoluxService`, restores `VIDEOCONLOCK`, migrates autostart back to `HKCU\Run`, and relaunches as a standard user.
-- **Unobtrusive Wake Behavior**: Waking from blackout never forces the dashboard open if it was hidden in the tray, and restores your previously active foreground window seamlessly.
 
-### Languages
-- **English (default), 简体中文, 日本語**: switch instantly from the title-bar language dropdown menu. Every surface (dashboard, status notices, tray / Menu Bar menu, native error dialogs) re-translates live, and each locale renders in its native UI font (Segoe UI / Microsoft YaHei UI / Yu Gothic UI on Windows; Helvetica Neue / PingFang SC / Hiragino Sans on macOS). The choice persists as `language=en|zh|ja` in `nolux.ini`.
+- **HDR10 (`ST 2084`) output**: renders `R10G10B10A2_UNORM` with `DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020` per connected display, falling back to SDR or WARP automatically when HDR10 is unavailable.
+- **Standard mode (default)**: runs unelevated with desktop 0-nit blackout, fullscreen game and video suppression (`SHQueryUserNotificationState`), `HKCU\Run` login autostart, and system tray controls.
+- **Admin mode (optional)**: one-click UAC elevation installs the `LocalSystem` lock service (`NoluxService`) and moves login autostart to an elevated Scheduled Task. Adds:
+  - **`Win+L` lock-screen protection**: spawns a `TokenUIAccess` DXGI HDR10 worker that tracks both the Lock Screen (`WinSta0\Default`) and Sign-In (`WinSta0\Winlogon`) desktops.
+  - **Keep display signal on lock**: sets the AC lock-screen display-off timeout (`VIDEOCONLOCK`) to never while enabled so 0-nit black replaces display sleep, and restores the prior system value when disabled or downgraded.
+  - **Windowed video suppression**: background `powercfg /requests` polling pauses countdown while a windowed video holds a display request.
+- **Returning to Standard mode**: guarded by a two-click confirmation; removes `NoluxService`, restores `VIDEOCONLOCK`, moves autostart back to `HKCU\Run`, and relaunches unelevated.
 
 ### macOS
-- **Linear 0-nit Metal EDR + Hardware Backlight Off**: Fullscreen `CAMetalLayer` (`RGBA16Float`, `wantsExtendedDynamicRangeContent = true`, `kCGColorSpaceExtendedLinearSRGB`) across all displays—covering Menu Bar, Dock, notch, and fullscreen Spaces—plus optional hardware backlight turn-off (`DisplayServices.framework`) for non-HDR built-in panels with automatic restoration on wake or `SIGTERM`/`SIGINT`.
-- **Zero Admin / Zero TCC Permissions**: Requires no root/Admin privileges, no Accessibility permission, no Input Monitoring permission, and no Screen Recording permission.
-- **Global Blackout Hotkey (`⌃⌘W`)**: Registered via Carbon `RegisterEventHotKey`. Because modern macOS prevents third-party apps from drawing over the system Lock Screen (`⌃⌘Q`), Nolux offers `⌃⌘W` for instant 0-nit blackout from any app while leaving `⌃⌘Q` cleanly to macOS.
-- **Native IOKit Suppression**: Keeps the display awake during normal monitoring (`IOPMAssertionCreateWithName`) and automatically pauses countdown when another app (video player, game, browser) holds a display sleep assertion (`IOPMCopyAssertionsByProcess`).
-- **Native Menu Bar Integration & Autostart**: Monochrome eclipse template glyph (`18×18 pt`, adapts to Light & Dark Menu Bar), dynamic status/pause menu, and standard-user `~/Library/LaunchAgents/com.nolux.app.plist`.
 
-## Repository Layout
+- **Metal EDR & backlight control**: renders fullscreen `CAMetalLayer` surfaces (`RGBA16Float`, `wantsExtendedDynamicRangeContent = true`, `kCGColorSpaceExtendedLinearSRGB`) at shielding window level across all displays and fullscreen Spaces, with optional hardware backlight turn-off (`DisplayServices.framework`) for non-HDR built-in panels (restored on wake or process exit).
+- **Global blackout hotkey (`⌃⌘W`)**: registered via Carbon `RegisterEventHotKey` for immediate 0-nit blackout from any app. macOS restricts third-party apps from drawing over the system Lock Screen (`⌃⌘Q`), so `⌃⌘W` handles quick blackout while leaving `⌃⌘Q` to macOS.
+- **Permissions & suppression**: runs as a standard user with no Accessibility, Input Monitoring, or Screen Recording permissions required. Holds an IOKit display wake assertion during monitoring (`IOPMAssertionCreateWithName`) and pauses countdown whenever another app holds a display sleep assertion (`IOPMCopyAssertionsByProcess`).
+- **Menu Bar & login startup**: monochrome template icon in the Menu Bar with status and pause controls, plus standard-user LaunchAgent (`~/Library/LaunchAgents/com.nolux.app.plist`).
+
+## Configuration
+
+Settings are stored in `nolux.ini`:
+
+- **Windows**: `nolux.ini` next to `Nolux.exe`
+- **macOS**: `~/Library/Application Support/Nolux/nolux.ini`
+
+```ini
+timeout_seconds=180
+paused=0
+admin_mode=0
+keep_display_on_lock=1
+language=en
+```
+
+`language` accepts `en`, `zh`, and `ja` (or `jp`).
+
+## Layout
 
 ```text
 .
-├── .github/workflows/ci.yml     # Windows x64 + macOS Universal CI, Apple notarization & Release
-├── packaging/macos/             # Info.plist, Developer ID G2 CA, universal bundle & notary scripts
-├── nolux/                       # Main Rust application crate (binary: Nolux)
+├── .github/workflows/ci.yml   # Windows x64 + macOS Universal CI, notarization & Releases
+├── packaging/macos/           # Info.plist, Developer ID G2 CA, universal bundle & notary scripts
+├── demo/                      # Windows demo capture script and GIF encoder
+├── docs/demo/                 # Recorded README GIFs
+├── nolux/                     # Main Rust crate (binary: Nolux)
 │   ├── src/
-│   │   ├── main.rs              # Thin entry delegating to platform::entry_point()
-│   │   ├── i18n/                # Leaf module: Locale, typed string catalog, en/zh/ja tables
-│   │   ├── app/
-│   │   │   ├── mod.rs           # GPUI app bootstrap (window, theme, tray)
-│   │   │   ├── dashboard.rs     # Dashboard model: tick loop, blackout lifecycle, actions
-│   │   │   ├── notice.rs        # Semantic status-bar events, localized at render time
-│   │   │   ├── labels.rs        # Domain state -> localized text (output, power, phase)
-│   │   │   ├── window_fit.rs    # Zero-flash content-fitted window height
-│   │   │   ├── theme.rs         # Obsidian & emerald palette, per-locale font
-│   │   │   └── view.rs          # Dashboard GPUI view builders and Render impl
-│   │   ├── state.rs             # Shared idle/countdown & suppression state machine
-│   │   ├── config.rs            # Cross-platform INI configuration
+│   │   ├── main.rs            # Entry point delegating to platform::entry_point()
+│   │   ├── i18n/              # Locale enum, typed string catalog, en/zh/ja tables
+│   │   ├── app/               # GPUI bootstrap, dashboard state, window sizing, notices, theme, views
+│   │   ├── state.rs           # Idle countdown, wake grace, and suppression state machine
+│   │   ├── config.rs          # Cross-platform nolux.ini persistence
 │   │   └── platform/
-│   │       ├── mod.rs           # Shared platform types & cfg re-exports
-│   │       ├── error.rs         # Typed PlatformError (kind + untranslated detail)
-│   │       ├── windows/         # DXGI HDR10, hooks, LocalSystem lock service, power policy, tray
-│   │       └── macos/           # Metal EDR, DisplayServices, Carbon ⌃⌘W hotkey, IOKit, NSStatusItem
-│   ├── assets/                  # Total Eclipse PNG/ICO & macOS Menu Bar template glyph
-│   ├── tools/                   # Packaging, icon generation, and PE import checks
-│   └── MACOS_HANDOVER.md        # macOS verification & testing checklist
+│   │       ├── windows/       # DXGI HDR10, input hooks, LocalSystem lock service, power policy, tray
+│   │       └── macos/         # Metal EDR, DisplayServices, Carbon ⌃⌘W hotkey, IOKit, NSStatusItem
+│   ├── assets/                # App icons (PNG/ICO) and macOS Menu Bar template glyph
+│   ├── tools/                 # Packaging, icon generation, and PE manifest verification
+│   └── MACOS_HANDOVER.md      # macOS runtime and EDR verification checklist
 └── third_party/
-    └── gpui-src/                # Vendored GPUI component/framework fork
+    └── gpui-src/              # Vendored GPUI fork
 ```
 
 ## Building
 
-### Windows (Native or Linux Cross-Compile)
+### Windows
 
 ```bash
 cd nolux
 
-# Native Windows build
+# Native Windows (MSVC)
 cargo build --release
 
-# Or cross-compile from Linux with MinGW-w64
+# Cross-compile from Linux (MinGW-w64)
 cargo build --release --target x86_64-pc-windows-gnu
 ```
 
-Package the standalone Windows binary and reproducible source archive:
+### macOS
 
-```bash
-python3 tools/package.py
-```
-
-### macOS (Apple Silicon / Intel, requires Xcode Command Line Tools)
+Requires Xcode Command Line Tools (and the Metal toolchain via `xcodebuild -downloadComponent MetalToolchain` if `xcrun metal` is missing).
 
 ```bash
 cd nolux
 cargo test
 cargo build --release
 
-# Assemble standalone dist/Nolux.app bundle with auto-generated Nolux.icns
+# Build dist/Nolux.app with generated Nolux.icns
 ./tools/package_macos.sh
 ```
 
-See [nolux/MACOS_HANDOVER.md](nolux/MACOS_HANDOVER.md) for the full macOS runtime & HDR verification checklist.
+See [nolux/MACOS_HANDOVER.md](nolux/MACOS_HANDOVER.md) for the macOS runtime verification checklist.
 
-## CI, macOS Notarization & Releases
+### Demo recordings
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every push to `main`, pull request, `v*` tag, or manual `workflow_dispatch`:
+The GIFs in `docs/demo/` are captured from the real Windows binary:
 
-- **Windows (x64):** `cargo test --locked`, `cargo build --release --locked`, and `tools/check_pe.py` verification (`level="asInvoker"`).
-- **macOS (Universal — `arm64` + `x86_64`):** installs the Xcode Metal toolchain if needed, runs `cargo test --locked`, builds both architectures, and packages a universal `Nolux.app` via `packaging/macos/package.sh`.
-- **Developer ID Signing & Apple Notarization:** runs automatically on `v*` tags (matching `nolux/Cargo.toml`) or via manual `workflow_dispatch` on `main` (`notarize_macos` / `publish_release`), using the `macos-signing` GitHub Environment (`MAC_CERTIFICATE_P12`, `MAC_CERTIFICATE_PASSWORD`, `MAC_NOTARY_APPLE_ID`, `MAC_NOTARY_APP_PASSWORD`, `MAC_TEAM_ID`). Signs, notarizes, staples, and Gatekeeper-verifies both `Nolux-macos.zip` and `Nolux-macos.dmg`.
-- **GitHub Release:** publishes `Nolux-<version>-macos-universal.dmg`, `Nolux-<version>-macos-universal.zip`, `Nolux-<version>-windows-x64.exe`, and `SHA256SUMS.txt`.
+1. Run `demo/capture_windows.ps1` inside an interactive Windows desktop session (`-Scene std` unelevated for Standard mode scenes, `-Scene admin-mode` elevated for Admin mode).
+2. Run `python3 demo/encode_gifs.py <raw_dir>` (requires `ffmpeg` and Python 3 with `Pillow`) to composite the cursor and captions, deduplicate static frames, and encode the palette-optimized GIFs into `docs/demo/`.
+
+## CI & releases
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on pushes to `main`, pull requests, `v*` tags, and manual `workflow_dispatch`:
+
+- **Windows (x64)**: `cargo test --locked`, `cargo build --release --locked`, and `tools/check_pe.py` (`asInvoker` manifest check).
+- **macOS (Universal)**: runs `cargo test --locked`, builds `arm64` and `x86_64`, and packages a universal `Nolux.app` with `packaging/macos/package.sh`.
+- **Signing, notarization & release**: on `v*` tags (matching `nolux/Cargo.toml`) or manual dispatch (`notarize_macos` / `publish_release`), signs and notarizes `Nolux-macos.zip` and `Nolux-macos.dmg` via the `macos-signing` GitHub Environment and publishes `Nolux-<version>-macos-universal.dmg`, `Nolux-<version>-macos-universal.zip`, `Nolux-<version>-windows-x64.exe`, and `SHA256SUMS.txt`.
 
 ## License
 
-MIT © [Ke Wang](mailto:me@ke.wang). Third-party GPUI sources under `third_party/gpui-src/` retain their respective licenses (see `third_party/gpui-src/LICENSE-APACHE`).
+MIT © [Ke Wang](mailto:me@ke.wang). Vendored GPUI sources under `third_party/gpui-src/` retain their respective licenses (see `third_party/gpui-src/LICENSE-APACHE`).
