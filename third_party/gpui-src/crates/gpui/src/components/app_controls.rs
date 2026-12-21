@@ -368,6 +368,18 @@ impl ConfirmButtonState {
         self
     }
 
+    /// Replaces the idle and armed labels (e.g. after a UI language change).
+    pub fn set_labels(
+        &mut self,
+        label: impl Into<SharedString>,
+        confirm_label: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.label = label.into();
+        self.confirm_label = confirm_label.into();
+        cx.notify();
+    }
+
     /// Returns whether the button is currently armed waiting for the confirming second click.
     pub fn is_armed(&self) -> bool {
         self.armed

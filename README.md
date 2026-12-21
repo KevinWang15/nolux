@@ -28,6 +28,9 @@ Modern OLED and Mini-LED displays keep glowing when a standard SDR "black" windo
   - **Safe Downgrade**: Two-click confirmation cleanly uninstalls `NoluxService`, restores `VIDEOCONLOCK`, migrates autostart back to `HKCU\Run`, and relaunches as a standard user.
 - **Unobtrusive Wake Behavior**: Waking from blackout never forces the dashboard open if it was hidden in the tray, and restores your previously active foreground window seamlessly.
 
+### Languages
+- **English (default), 简体中文, 日本語**: switch instantly from the title-bar language control. Every surface (dashboard, status notices, tray / Menu Bar menu, native error dialogs) re-translates live, and each locale renders in its native UI font (Segoe UI / Microsoft YaHei UI / Yu Gothic UI on Windows; Helvetica Neue / PingFang SC / Hiragino Sans on macOS). The choice persists as `language=en|zh|ja` in `nolux.ini`.
+
 ### macOS
 - **Linear 0-nit Metal EDR + Hardware Backlight Off**: Fullscreen `CAMetalLayer` (`RGBA16Float`, `wantsExtendedDynamicRangeContent = true`, `kCGColorSpaceExtendedLinearSRGB`) across all displays—covering Menu Bar, Dock, notch, and fullscreen Spaces—plus optional hardware backlight turn-off (`DisplayServices.framework`) for non-HDR built-in panels with automatic restoration on wake or `SIGTERM`/`SIGINT`.
 - **Zero Admin / Zero TCC Permissions**: Requires no root/Admin privileges, no Accessibility permission, no Input Monitoring permission, and no Screen Recording permission.
@@ -42,14 +45,20 @@ Modern OLED and Mini-LED displays keep glowing when a standard SDR "black" windo
 ├── nolux/                       # Main Rust application crate (binary: Nolux)
 │   ├── src/
 │   │   ├── main.rs              # Thin entry delegating to platform::entry_point()
+│   │   ├── i18n/                # Leaf module: Locale, typed string catalog, en/zh/ja tables
 │   │   ├── app/
-│   │   │   ├── mod.rs           # GPUI app lifecycle, tick loop, and dashboard actions
-│   │   │   ├── theme.rs         # Obsidian & emerald palette + formatting helpers
+│   │   │   ├── mod.rs           # GPUI app bootstrap (window, theme, tray)
+│   │   │   ├── dashboard.rs     # Dashboard model: tick loop, blackout lifecycle, actions
+│   │   │   ├── notice.rs        # Semantic status-bar events, localized at render time
+│   │   │   ├── labels.rs        # Domain state -> localized text (output, power, phase)
+│   │   │   ├── window_fit.rs    # Zero-flash content-fitted window height
+│   │   │   ├── theme.rs         # Obsidian & emerald palette, per-locale font
 │   │   │   └── view.rs          # Dashboard GPUI view builders and Render impl
 │   │   ├── state.rs             # Shared idle/countdown & suppression state machine
 │   │   ├── config.rs            # Cross-platform INI configuration
 │   │   └── platform/
 │   │       ├── mod.rs           # Shared platform types & cfg re-exports
+│   │       ├── error.rs         # Typed PlatformError (kind + untranslated detail)
 │   │       ├── windows/         # DXGI HDR10, hooks, LocalSystem lock service, power policy, tray
 │   │       └── macos/           # Metal EDR, DisplayServices, Carbon ⌃⌘W hotkey, IOKit, NSStatusItem
 │   ├── assets/                  # Total Eclipse PNG/ICO & macOS Menu Bar template glyph

@@ -681,6 +681,12 @@ impl InputState {
         cx.notify();
     }
 
+    /// Updates (or removes) the trailing input-group addon label dynamically.
+    pub fn set_suffix(&mut self, suffix: Option<SharedString>, cx: &mut Context<Self>) {
+        self.suffix_text = suffix;
+        cx.notify();
+    }
+
     pub(crate) fn placeholder_text(&self) -> &SharedString {
         &self.placeholder
     }

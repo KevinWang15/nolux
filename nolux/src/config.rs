@@ -1,3 +1,6 @@
+//! Persistent user settings (`nolux.ini`).
+
+use crate::i18n::Locale;
 use crate::state::DEFAULT_TIMEOUT_MS;
 use std::path::PathBuf;
 
@@ -22,6 +25,7 @@ pub struct Config {
     pub paused: bool,
     pub admin_mode: bool,
     pub keep_display_on_lock: bool,
+    pub language: Locale,
     path: PathBuf,
 }
 
@@ -35,6 +39,7 @@ impl Config {
             paused: parsed.paused,
             admin_mode: parsed.admin_mode,
             keep_display_on_lock: parsed.keep_display_on_lock,
+            language: parsed.language,
             path,
         }
     }
@@ -49,11 +54,12 @@ impl Config {
         const NL: &str = "\n";
 
         let text = format!(
-            "; Nolux settings{NL}timeout_seconds={}{NL}paused={}{NL}admin_mode={}{NL}keep_display_on_lock={}{NL}",
+            "; Nolux settings{NL}timeout_seconds={}{NL}paused={}{NL}admin_mode={}{NL}keep_display_on_lock={}{NL}language={}{NL}",
             self.timeout_ms / 1_000,
-            if self.paused { 1 } else { 0 },
-            if self.admin_mode { 1 } else { 0 },
-            if self.keep_display_on_lock { 1 } else { 0 },
+            u8::from(self.paused),
+            u8::from(self.admin_mode),
+            u8::from(self.keep_display_on_lock),
+            self.language.code(),
         );
         let _ = std::fs::write(&self.path, text);
     }
@@ -85,6 +91,7 @@ pub struct ParsedConfig {
     pub paused: bool,
     pub admin_mode: bool,
     pub keep_display_on_lock: bool,
+    pub language: Locale,
 }
 
 fn parse_bool(value: &str) -> Option<bool> {
@@ -101,6 +108,7 @@ pub fn parse_config(text: &str) -> ParsedConfig {
         paused: false,
         admin_mode: false,
         keep_display_on_lock: true,
+        language: Locale::default(),
     };
 
     for raw_line in text.lines() {
@@ -121,6 +129,10 @@ pub fn parse_config(text: &str) -> ParsedConfig {
             if let Some(flag) = parse_bool(value) {
                 parsed.keep_display_on_lock = flag;
             }
+        } else if let Some(value) = line.strip_prefix("language=") {
+            if let Some(locale) = Locale::parse(value) {
+                parsed.language = locale;
+            }
         }
     }
 
@@ -130,6 +142,7 @@ pub fn parse_config(text: &str) -> ParsedConfig {
 #[cfg(test)]
 mod tests {
     use super::{parse_config, parse_timeout_seconds};
+    use crate::i18n::Locale;
     use crate::state::DEFAULT_TIMEOUT_MS;
 
     #[test]
@@ -139,6 +152,14 @@ mod tests {
         assert!(!parsed.paused);
         assert!(!parsed.admin_mode);
         assert!(parsed.keep_display_on_lock);
+        assert_eq!(parsed.language, Locale::En);
+    }
+
+    #[test]
+    fn parses_language_with_aliases_and_ignores_unknown() {
+        assert_eq!(parse_config("language=zh\n").language, Locale::Zh);
+        assert_eq!(parse_config("language=jp\n").language, Locale::Ja);
+        assert_eq!(parse_config("language=klingon\n").language, Locale::En);
     }
 
     #[test]

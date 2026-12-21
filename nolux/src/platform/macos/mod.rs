@@ -12,7 +12,11 @@ pub use session::SessionLockWatcher;
 pub use suppression::SuppressionMonitor;
 
 use crate::config::Config;
-use crate::platform::{DowngradeResult, LaunchOptions, LockServiceStatus, TrayCommand, UpgradeResult};
+use crate::i18n::{self, fill, Locale};
+use crate::platform::{
+    DowngradeResult, ErrorKind, LaunchOptions, LockServiceStatus, PlatformError, PlatformKind,
+    PlatformResult, TrayCommand, UpgradeResult,
+};
 use crate::state::InputKind;
 use gpui::{App, Window};
 use objc2::rc::Retained;
@@ -23,11 +27,19 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+pub const KIND: PlatformKind = PlatformKind::MacOs;
 pub const SUPPORTS_ADMIN_LOCK_SERVICE: bool = false;
 pub const GLOBAL_BLACKOUT_HOTKEY_LABEL: Option<&str> = Some("⌃⌘W");
-pub const UI_FONT_FAMILY: &str = "PingFang SC";
 pub const MONO_FONT_FAMILY: &str = "Menlo";
-pub const DEFAULT_OUTPUT_REPORT: &str = "Metal EDR / 0 nit · 进入保护时逐显示器协商";
+
+/// UI font per locale, so CJK text uses the correct regional glyph forms.
+pub fn ui_font_family(locale: Locale) -> &'static str {
+    match locale {
+        Locale::En => "Helvetica Neue",
+        Locale::Zh => "PingFang SC",
+        Locale::Ja => "Hiragino Sans",
+    }
+}
 
 /// Ignore accidental mouse/key movement and residual hotkey release events for 0.5s
 /// right after entering blackout.
@@ -38,7 +50,7 @@ pub struct PlatformSession {
 }
 
 impl PlatformSession {
-    pub fn init() -> Result<Self, String> {
+    pub fn init() -> PlatformResult<Self> {
         Ok(Self {
             _wake_assertion: suppression::DisplayWakeAssertion::acquire(),
         })
@@ -48,7 +60,7 @@ impl PlatformSession {
 pub struct InputMonitor {
     origin: Instant,
     hotkey: Option<hotkey::GlobalBlackoutHotkey>,
-    hotkey_error: Option<String>,
+    hotkey_error: Option<PlatformError>,
     blackout_entered_ms: AtomicU64,
     stable_last_input_ms: AtomicU64,
 }
@@ -75,8 +87,8 @@ impl InputMonitor {
         monitor
     }
 
-    pub fn startup_warning(&self) -> Option<&str> {
-        self.hotkey_error.as_deref()
+    pub fn startup_warning(&self) -> Option<PlatformError> {
+        self.hotkey_error.clone()
     }
 
     fn sample_raw_input(&self) -> (u64, u64, InputKind) {
@@ -180,7 +192,7 @@ pub struct TrayController {
 }
 
 impl TrayController {
-    pub fn install(_cx: &App, paused: bool) -> Result<Self, String> {
+    pub fn install(_cx: &App, paused: bool) -> PlatformResult<Self> {
         Ok(Self {
             inner: tray::TrayController::install(paused)?,
         })
@@ -188,6 +200,11 @@ impl TrayController {
 
     pub fn sync_state(&self, paused: bool, _cx: &App) {
         self.inner.sync_state(paused);
+    }
+
+    /// Re-renders every menu bar string after a locale change.
+    pub fn refresh_locale(&self, paused: bool, _cx: &App) {
+        self.inner.refresh_locale(paused);
     }
 
     pub fn take_command(&self) -> Option<TrayCommand> {
@@ -247,27 +264,28 @@ pub fn query_lock_service_status() -> LockServiceStatus {
     LockServiceStatus::NotInstalled
 }
 
-pub fn set_lock_service_enabled(_enabled: bool) -> Result<(), String> {
-    Err("macOS 不支持第三方应用覆盖系统锁屏，请使用 ⌃⌘W 立即进入 0 nit 黑屏".to_string())
+pub fn set_lock_service_enabled(_enabled: bool) -> PlatformResult<()> {
+    Err(PlatformError::new(ErrorKind::LockServiceUnsupported))
 }
 
 pub fn upgrade_to_admin(_config: &mut Config) -> UpgradeResult {
-    UpgradeResult::Failed("macOS 版本无需管理员权限".to_string())
+    UpgradeResult::Failed(PlatformError::new(ErrorKind::AdminUnsupported))
 }
 
 pub fn downgrade_to_standard(
     _config: &mut Config,
     _instance_guard: &mut Option<InstanceGuard>,
 ) -> DowngradeResult {
-    DowngradeResult::Failed("macOS 版本无需管理员权限".to_string())
+    DowngradeResult::Failed(PlatformError::new(ErrorKind::AdminUnsupported))
 }
 
 pub fn show_error_dialog(message: &str) {
-    eprintln!("Nolux 启动失败：{message}");
+    eprintln!("{message}");
 }
 
 pub fn entry_point() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    i18n::set_locale(Config::load().language);
     let autostart = args.iter().any(|arg| arg == "--autostart");
     let smoke_test = args.iter().any(|arg| arg == "--smoke-test");
 
@@ -284,8 +302,8 @@ pub fn entry_point() {
         autostart,
         smoke_test,
         instance_guard,
-        initial_notice: None,
+        launch_notice: None,
     }) {
-        show_error_dialog(&error);
+        show_error_dialog(&fill(i18n::t().dialog_startup_failed, &[("error", &error)]));
     }
 }

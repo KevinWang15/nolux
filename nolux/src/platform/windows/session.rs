@@ -1,4 +1,5 @@
 use std::fs::{self, OpenOptions};
+use crate::platform::{current_exe, ErrorKind, PlatformError, PlatformResult};
 use std::io::Write;
 use std::mem::size_of;
 use std::path::PathBuf;
@@ -246,14 +247,13 @@ pub fn close_desktop_handle(desktop: Option<HDESK>) {
 #[derive(Debug)]
 pub enum ElevationLaunchError {
     Cancelled,
-    Failed(String),
+    Failed(PlatformError),
 }
 
 /// Launches the current executable elevated via UAC (`runas`).
 /// Returns the spawned process handle if launched; caller owns closing it.
 pub fn launch_self_elevated(params: &str, show: i32) -> Result<HANDLE, ElevationLaunchError> {
-    let exe = std::env::current_exe()
-        .map_err(|e| ElevationLaunchError::Failed(format!("无法确定程序路径：{e}")))?;
+    let exe = current_exe().map_err(ElevationLaunchError::Failed)?;
     let exe_wide = to_wide(&exe.to_string_lossy());
     let params_wide = to_wide(params);
     let dir_wide = exe.parent().map(|p| to_wide(&p.to_string_lossy()));
@@ -277,39 +277,42 @@ pub fn launch_self_elevated(params: &str, show: i32) -> Result<HANDLE, Elevation
             if error == Error::from(ERROR_CANCELLED) {
                 return Err(ElevationLaunchError::Cancelled);
             }
-            return Err(ElevationLaunchError::Failed(format!(
-                "请求管理员授权失败：{error}"
+            return Err(ElevationLaunchError::Failed(PlatformError::with_detail(
+                ErrorKind::ElevationRequest,
+                error,
             )));
         }
         if sei.hProcess.0.is_null() {
-            return Err(ElevationLaunchError::Failed(
-                "已启动管理员进程，但无法获取进程句柄".to_string(),
-            ));
+            return Err(ElevationLaunchError::Failed(PlatformError::with_detail(
+                ErrorKind::ElevationRequest,
+                "no process handle returned",
+            )));
         }
         Ok(sei.hProcess)
     }
 }
 
 /// Launches the current executable de-elevated using Explorer's medium-integrity user token.
-pub fn launch_self_as_standard_user(params: &str) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("无法确定程序路径：{e}"))?;
+pub fn launch_self_as_standard_user(params: &str) -> PlatformResult<()> {
+    let exe = current_exe()?;
+    let relaunch_error = |detail: String| PlatformError::with_detail(ErrorKind::StandardRelaunch, detail);
     unsafe {
         let shell_hwnd = GetShellWindow();
         if shell_hwnd.0.is_null() {
-            return Err("未找到桌面外壳（Explorer），无法以标准用户重启".to_string());
+            return Err(relaunch_error("desktop shell (Explorer) not found".to_string()));
         }
         let mut shell_pid = 0u32;
         let _ = GetWindowThreadProcessId(shell_hwnd, Some(&mut shell_pid));
         if shell_pid == 0 {
-            return Err("无法确定桌面外壳进程 ID".to_string());
+            return Err(relaunch_error("desktop shell process id unavailable".to_string()));
         }
 
         let shell_proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, shell_pid)
-            .map_err(|e| format!("无法打开桌面外壳进程：{e}"))?;
+            .map_err(|e| relaunch_error(format!("open shell process: {e}")))?;
         let mut shell_token = HANDLE::default();
         let open_res = OpenProcessToken(shell_proc, TOKEN_DUPLICATE, &mut shell_token);
         let _ = CloseHandle(shell_proc);
-        open_res.map_err(|e| format!("无法读取桌面外壳令牌：{e}"))?;
+        open_res.map_err(|e| relaunch_error(format!("open shell token: {e}")))?;
 
         let mut primary_token = HANDLE::default();
         let dup_res = DuplicateTokenEx(
@@ -321,7 +324,7 @@ pub fn launch_self_as_standard_user(params: &str) -> Result<(), String> {
             &mut primary_token,
         );
         let _ = CloseHandle(shell_token);
-        dup_res.map_err(|e| format!("无法复制标准用户令牌：{e}"))?;
+        dup_res.map_err(|e| relaunch_error(format!("duplicate token: {e}")))?;
 
         let exe_wide = to_wide(&exe.to_string_lossy());
         let cmd = if params.is_empty() {
@@ -353,7 +356,7 @@ pub fn launch_self_as_standard_user(params: &str) -> Result<(), String> {
             &mut pi,
         );
         let _ = CloseHandle(primary_token);
-        create_res.map_err(|e| format!("以标准用户身份启动失败：{e}"))?;
+        create_res.map_err(|e| relaunch_error(format!("create process: {e}")))?;
         let _ = CloseHandle(pi.hThread);
         let _ = CloseHandle(pi.hProcess);
         Ok(())

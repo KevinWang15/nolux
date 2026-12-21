@@ -1,7 +1,8 @@
 //! Native macOS Menu Bar icon (`NSStatusItem` + `NSMenu`).
 //! `gpui_macos` does not implement `set_tray_icon`, so we own the status item cleanly here.
 
-use crate::platform::TrayCommand;
+use crate::i18n;
+use crate::platform::{ErrorKind, PlatformError, PlatformResult, TrayCommand};
 use objc2::rc::Retained;
 use objc2::{define_class, msg_send, sel, AnyThread, MainThreadOnly};
 use objc2_app_kit::{NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength};
@@ -49,15 +50,36 @@ impl TrayTarget {
 pub struct TrayController {
     status_item: Option<Retained<NSStatusItem>>,
     header_item: Retained<NSMenuItem>,
+    show_item: Retained<NSMenuItem>,
+    black_item: Retained<NSMenuItem>,
     pause_item: Retained<NSMenuItem>,
+    quit_item: Retained<NSMenuItem>,
     _menu: Retained<NSMenu>,
     _target: Retained<TrayTarget>,
 }
 
+fn menu_item(
+    mtm: MainThreadMarker,
+    action: Option<objc2::runtime::Sel>,
+    target: &TrayTarget,
+) -> Retained<NSMenuItem> {
+    let empty = NSString::from_str("");
+    let item = unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(mtm.alloc(), &empty, action, &empty)
+    };
+    if action.is_some() {
+        unsafe { item.setTarget(Some(target)) };
+    } else {
+        item.setEnabled(false);
+    }
+    item
+}
+
 impl TrayController {
-    pub fn install(paused: bool) -> Result<Self, String> {
-        let mtm = MainThreadMarker::new()
-            .ok_or_else(|| "菜单栏图标必须在 macOS 主线程初始化".to_string())?;
+    pub fn install(paused: bool) -> PlatformResult<Self> {
+        let mtm = MainThreadMarker::new().ok_or_else(|| {
+            PlatformError::with_detail(ErrorKind::TrayInit, "not on the main thread")
+        })?;
         let status_bar = NSStatusBar::systemStatusBar();
         let status_item = status_bar.statusItemWithLength(NSVariableStatusItemLength);
 
@@ -71,103 +93,63 @@ impl TrayController {
             } else {
                 button.setTitle(&NSString::from_str("Nolux"));
             }
-            button.setToolTip(Some(&NSString::from_str("Nolux · 零光")));
         }
 
         let target = TrayTarget::new(mtm);
         let menu = NSMenu::new(mtm);
         menu.setAutoenablesItems(false);
 
-        let empty_key = NSString::from_str("");
+        let header_item = menu_item(mtm, None, &target);
+        let show_item = menu_item(mtm, Some(sel!(onShow:)), &target);
+        let black_item = menu_item(mtm, Some(sel!(onBlackNow:)), &target);
+        let pause_item = menu_item(mtm, Some(sel!(onTogglePause:)), &target);
+        let quit_item = menu_item(mtm, Some(sel!(onQuit:)), &target);
 
-        let header = unsafe {
-            NSMenuItem::initWithTitle_action_keyEquivalent(
-                mtm.alloc(),
-                &NSString::from_str(if paused {
-                    "Nolux · 已暂停"
-                } else {
-                    "Nolux · 0 nit 监测中"
-                }),
-                None,
-                &empty_key,
-            )
-        };
-        header.setEnabled(false);
-        menu.addItem(&header);
+        menu.addItem(&header_item);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-
-        let show_item = unsafe {
-            NSMenuItem::initWithTitle_action_keyEquivalent(
-                mtm.alloc(),
-                &NSString::from_str("显示控制面板"),
-                Some(sel!(onShow:)),
-                &empty_key,
-            )
-        };
-        unsafe { show_item.setTarget(Some(&target)) };
         menu.addItem(&show_item);
-
-        let black_item = unsafe {
-            NSMenuItem::initWithTitle_action_keyEquivalent(
-                mtm.alloc(),
-                &NSString::from_str("立即黑屏（⌃⌘W）"),
-                Some(sel!(onBlackNow:)),
-                &empty_key,
-            )
-        };
-        unsafe { black_item.setTarget(Some(&target)) };
         menu.addItem(&black_item);
-
-        let pause_item = unsafe {
-            NSMenuItem::initWithTitle_action_keyEquivalent(
-                mtm.alloc(),
-                &NSString::from_str(if paused {
-                    "继续自动黑屏"
-                } else {
-                    "暂停自动黑屏"
-                }),
-                Some(sel!(onTogglePause:)),
-                &empty_key,
-            )
-        };
-        unsafe { pause_item.setTarget(Some(&target)) };
         menu.addItem(&pause_item);
-
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-
-        let quit_item = unsafe {
-            NSMenuItem::initWithTitle_action_keyEquivalent(
-                mtm.alloc(),
-                &NSString::from_str("退出"),
-                Some(sel!(onQuit:)),
-                &empty_key,
-            )
-        };
-        unsafe { quit_item.setTarget(Some(&target)) };
         menu.addItem(&quit_item);
-
         status_item.setMenu(Some(&menu));
 
-        Ok(Self {
+        let controller = Self {
             status_item: Some(status_item),
-            header_item: header,
+            header_item,
+            show_item,
+            black_item,
             pause_item,
+            quit_item,
             _menu: menu,
             _target: target,
-        })
+        };
+        controller.refresh_locale(paused);
+        Ok(controller)
     }
 
+    /// Updates the pause-dependent items.
     pub fn sync_state(&self, paused: bool) {
-        self.header_item.setTitle(&NSString::from_str(if paused {
-            "Nolux · 已暂停"
-        } else {
-            "Nolux · 0 nit 监测中"
-        }));
-        self.pause_item.setTitle(&NSString::from_str(if paused {
-            "继续自动黑屏"
-        } else {
-            "暂停自动黑屏"
-        }));
+        let t = i18n::t();
+        let header = if paused { t.tray_status_paused } else { t.tray_status_monitoring };
+        let pause = if paused { t.tray_resume } else { t.tray_pause };
+        self.header_item.setTitle(&NSString::from_str(header));
+        self.pause_item.setTitle(&NSString::from_str(pause));
+    }
+
+    /// Re-renders every string (tooltip and all items) in the active locale.
+    pub fn refresh_locale(&self, paused: bool) {
+        let t = i18n::t();
+        if let (Some(item), Some(mtm)) = (&self.status_item, MainThreadMarker::new()) {
+            if let Some(button) = item.button(mtm) {
+                button.setToolTip(Some(&NSString::from_str(t.app_title)));
+            }
+        }
+        self.show_item.setTitle(&NSString::from_str(t.tray_show));
+        self.black_item
+            .setTitle(&NSString::from_str(&format!("{} (⌃⌘W)", t.tray_black_out)));
+        self.quit_item.setTitle(&NSString::from_str(t.tray_quit));
+        self.sync_state(paused);
     }
 
     pub fn take_command(&self) -> Option<TrayCommand> {

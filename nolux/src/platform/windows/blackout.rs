@@ -1,5 +1,5 @@
 use super::session::to_wide;
-use crate::platform::RefreshError;
+use crate::platform::{ErrorKind, OutputReport, PlatformError, PlatformResult};
 use windows::core::{w, Error, Interface, PCWSTR};
 use windows::Win32::Foundation::{
     BOOL, COLORREF, ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, RECT,
@@ -73,25 +73,27 @@ pub struct Blackout {
 }
 
 impl Blackout {
-    pub fn new() -> Result<Self, String> {
+    pub fn new() -> PlatformResult<Self> {
         let previous_foreground = {
             let hwnd = unsafe { GetForegroundWindow() };
             (!hwnd.0.is_null()).then_some(hwnd)
         };
-        let (device, context) = create_device().map_err(|e| format!("无法创建 D3D11 设备：{e}"))?;
+        let (device, context) = create_device()
+            .map_err(|e| PlatformError::with_detail(ErrorKind::GraphicsInit, format!("D3D11: {e}")))?;
         let factory: IDXGIFactory2 = unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)) }
-            .map_err(|e| format!("无法创建 DXGI 工厂：{e}"))?;
+            .map_err(|e| PlatformError::with_detail(ErrorKind::GraphicsInit, format!("DXGI: {e}")))?;
         let monitors = enumerate_monitors();
         if monitors.is_empty() {
-            return Err("未找到可用显示器".to_string());
+            return Err(PlatformError::new(ErrorKind::NoDisplays));
         }
 
-        let instance = unsafe { GetModuleHandleW(None) }.map_err(|e| e.to_string())?;
+        let instance = unsafe { GetModuleHandleW(None) }
+            .map_err(PlatformError::wrap(ErrorKind::GraphicsInit))?;
         let mut surfaces = Vec::new();
         for (index, rect) in monitors.iter().enumerate() {
             let width = (rect.right - rect.left).max(1) as u32;
             let height = (rect.bottom - rect.top).max(1) as u32;
-            let title = to_wide(&format!("Nolux · 显示器 {}", index + 1));
+            let title = to_wide(&format!("Nolux Blackout {}", index + 1));
             let hwnd = unsafe {
                 CreateWindowExW(
                     WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
@@ -108,13 +110,18 @@ impl Blackout {
                     None,
                 )
             }
-            .map_err(|e| format!("显示器 {}：无法创建黑屏窗口：{e}", index + 1))?;
+            .map_err(|e| {
+                PlatformError::with_detail(ErrorKind::BlackoutSurface, format!("#{}: {e}", index + 1))
+            })?;
 
             match create_surface(&factory, &device, &context, hwnd, width, height) {
                 Ok(surface) => surfaces.push(surface),
                 Err(message) => {
                     let _ = unsafe { DestroyWindow(hwnd) };
-                    return Err(format!("显示器 {}：{message}", index + 1));
+                    return Err(PlatformError::with_detail(
+                        ErrorKind::BlackoutSurface,
+                        format!("#{}: {message}", index + 1),
+                    ));
                 }
             }
         }
@@ -127,7 +134,7 @@ impl Blackout {
                     .swapchain
                     .Present(1, DXGI_PRESENT(0))
                     .ok()
-                    .map_err(|e| format!("黑屏帧提交失败：{e}"))?;
+                    .map_err(PlatformError::wrap(ErrorKind::BlackoutPresent))?;
                 let _ = ShowWindow(surface.hwnd, SW_SHOWNOACTIVATE);
                 let _ = SetWindowPos(
                     surface.hwnd,
@@ -154,7 +161,7 @@ impl Blackout {
         })
     }
 
-    pub fn rebuild(mut previous: Option<Self>) -> Result<Self, String> {
+    pub fn rebuild(mut previous: Option<Self>) -> PlatformResult<Self> {
         let saved_foreground = previous
             .as_mut()
             .and_then(|old| old.previous_foreground.take());
@@ -166,13 +173,14 @@ impl Blackout {
         Ok(rebuilt)
     }
 
-    pub fn refresh(&self) -> Result<(), RefreshError> {
+    /// Re-presents black on every surface. `BlackoutClosed` means a surface was closed by
+    /// someone else; `BlackoutPresent` means the GPU surface was lost (e.g. display hot-plug)
+    /// and should be rebuilt.
+    pub fn refresh(&self) -> PlatformResult<()> {
         for surface in &self.surfaces {
             unsafe {
                 if !IsWindow(surface.hwnd).as_bool() || !IsWindowVisible(surface.hwnd).as_bool() {
-                    return Err(RefreshError::ExternallyClosed(
-                        "黑屏窗口已被外部关闭".to_string(),
-                    ));
+                    return Err(PlatformError::new(ErrorKind::BlackoutClosed));
                 }
                 self.context
                     .ClearRenderTargetView(&surface.target, &[0.0, 0.0, 0.0, 1.0]);
@@ -180,13 +188,13 @@ impl Blackout {
                     .swapchain
                     .Present(0, DXGI_PRESENT(0))
                     .ok()
-                    .map_err(|e| RefreshError::SurfaceLost(format!("黑屏刷新失败：{e}")))?;
+                    .map_err(PlatformError::wrap(ErrorKind::BlackoutPresent))?;
             }
         }
         Ok(())
     }
 
-    pub fn refresh_topmost(&self) -> Result<(), RefreshError> {
+    pub fn refresh_topmost(&self) -> PlatformResult<()> {
         self.refresh()?;
         for surface in &self.surfaces {
             unsafe {
@@ -204,19 +212,12 @@ impl Blackout {
         Ok(())
     }
 
-    pub fn report(&self) -> String {
-        let hdr_count = self.surfaces.iter().filter(|s| s.hdr).count();
-        if hdr_count == self.surfaces.len() {
-            format!(
-                "{} 块显示器：HDR10 / ST 2084，协议级 0 nit",
-                self.surfaces.len()
-            )
-        } else {
-            format!(
-                "HDR10 0 nit：{}/{} 块；其余显示器使用 SDR 黑色回退",
-                hdr_count,
-                self.surfaces.len()
-            )
+    pub fn report(&self) -> OutputReport {
+        OutputReport {
+            displays: self.surfaces.len(),
+            hdr: self.surfaces.iter().filter(|s| s.hdr).count(),
+            backlight_off: 0,
+            hdr_and_backlight_off: 0,
         }
     }
 }
@@ -289,7 +290,7 @@ fn create_surface(
         Flags: 0,
     };
     let swapchain = unsafe { factory.CreateSwapChainForHwnd(device, hwnd, &desc, None, None) }
-        .map_err(|e| format!("交换链创建失败：{e}"))?;
+        .map_err(|e| format!("swap chain: {e}"))?;
     let swapchain3: IDXGISwapChain3 = swapchain.cast().map_err(|e| e.to_string())?;
 
     let hdr = unsafe {
@@ -306,11 +307,11 @@ fn create_surface(
         }
     }
     let texture: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D =
-        unsafe { swapchain.GetBuffer(0) }.map_err(|e| format!("无法取得交换链缓冲区：{e}"))?;
+        unsafe { swapchain.GetBuffer(0) }.map_err(|e| format!("swap chain buffer: {e}"))?;
     let mut target = None;
     unsafe { device.CreateRenderTargetView(&texture, None, Some(&mut target)) }
-        .map_err(|e| format!("无法创建渲染目标：{e}"))?;
-    let target = target.ok_or_else(|| "渲染目标为空".to_string())?;
+        .map_err(|e| format!("render target: {e}"))?;
+    let target = target.ok_or_else(|| "render target: null".to_string())?;
     unsafe {
         context.ClearRenderTargetView(&target, &[0.0, 0.0, 0.0, 1.0]);
     }

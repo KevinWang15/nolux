@@ -13,17 +13,6 @@ pub enum InputKind {
     Keyboard,
 }
 
-impl InputKind {
-    pub fn reason(self) -> &'static str {
-        match self {
-            Self::MouseMove => "鼠标移动：倒计时已重置",
-            Self::MouseButton => "鼠标按键／滚轮：倒计时已重置",
-            Self::Keyboard => "键盘活动：倒计时已重置",
-            Self::Unknown => "检测到输入活动：倒计时已重置",
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Suppression {
     None,
@@ -31,20 +20,6 @@ pub enum Suppression {
     DirectXFullScreen,
     Presentation,
     DisplayPowerRequest,
-}
-
-impl Suppression {
-    pub fn reason(self) -> Option<&'static str> {
-        match self {
-            Self::None => None,
-            Self::FullScreen => Some("全屏应用正在运行：屏幕保护已暂缓"),
-            Self::DirectXFullScreen => Some("全屏 DirectX 游戏／视频：屏幕保护已暂缓"),
-            Self::Presentation => Some("Windows 演示模式已开启：屏幕保护已暂缓"),
-            Self::DisplayPowerRequest => {
-                Some("应用持有显示唤醒锁（常见于视频播放）：屏幕保护已暂缓")
-            }
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -127,14 +102,17 @@ impl SaverState {
         }
     }
 
-    /// `now` and `last_input` are wrapping millisecond timestamps.
+    /// Advances the state machine. `now` and `last_input` are wrapping millisecond timestamps.
+    ///
+    /// Returns the action to perform and, when fresh user input reset the countdown, which kind
+    /// of input it was (so the presentation layer can announce it).
     pub fn tick(
         &mut self,
         now: u32,
         last_input: u32,
         suppression: Suppression,
         input_kind: InputKind,
-    ) -> (Action, Option<&'static str>) {
+    ) -> (Action, Option<InputKind>) {
         if !self.initialized {
             self.initialized = true;
             self.previous_last_input = last_input;
@@ -152,9 +130,9 @@ impl SaverState {
                     return (Action::None, None);
                 }
                 self.active = false;
-                return (Action::ExitBlackout, Some(input_kind.reason()));
+                return (Action::ExitBlackout, Some(input_kind));
             }
-            return (Action::None, Some(input_kind.reason()));
+            return (Action::None, Some(input_kind));
         }
 
         if self.active {
@@ -220,7 +198,7 @@ mod tests {
         let mut s = SaverState::new(180_000);
         s.tick(1_000, 1_000, Suppression::None, InputKind::Unknown);
         let (_, reason) = s.tick(170_000, 169_900, Suppression::None, InputKind::MouseMove);
-        assert_eq!(reason, Some("鼠标移动：倒计时已重置"));
+        assert_eq!(reason, Some(InputKind::MouseMove));
         let (action, _) = s.tick(170_100, 169_900, Suppression::None, InputKind::Unknown);
         assert_eq!(action, Action::None);
         assert_eq!(s.remaining_ms(170_100, 169_900), 179_800);
@@ -255,7 +233,7 @@ mod tests {
         // Fresh input at or after +500ms exits cleanly.
         let (action, reason) = s.tick(1_550, 1_520, Suppression::None, InputKind::Keyboard);
         assert_eq!(action, Action::ExitBlackout);
-        assert_eq!(reason, Some("键盘活动：倒计时已重置"));
+        assert_eq!(reason, Some(InputKind::Keyboard));
         assert!(!s.is_active());
     }
 

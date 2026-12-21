@@ -7,7 +7,7 @@
 //!   `0.0` via `DisplayServices` and restore the exact previous brightness on wake.
 
 use block2::RcBlock;
-use crate::platform::RefreshError;
+use crate::platform::{ErrorKind, OutputReport, PlatformError, PlatformResult};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, MainThreadOnly};
@@ -217,18 +217,20 @@ pub struct Blackout {
 }
 
 impl Blackout {
-    pub fn new() -> Result<Self, String> {
+    pub fn new() -> PlatformResult<Self> {
         let mtm = MainThreadMarker::new()
-            .ok_or_else(|| "黑屏窗口必须在 macOS 主线程创建".to_string())?;
+            .ok_or_else(|| PlatformError::with_detail(ErrorKind::GraphicsInit, "not on main thread"))?;
         let device = MTLCreateSystemDefaultDevice()
-            .ok_or_else(|| "无法获取 Metal GPU 设备".to_string())?;
+            .ok_or_else(|| PlatformError::with_detail(ErrorKind::GraphicsInit, "no Metal device"))?;
         let queue = device
             .newCommandQueue()
-            .ok_or_else(|| "无法创建 Metal 命令队列".to_string())?;
+            .ok_or_else(|| {
+                PlatformError::with_detail(ErrorKind::GraphicsInit, "no Metal command queue")
+            })?;
 
         let screens = NSScreen::screens(mtm);
         if screens.is_empty() {
-            return Err("未找到可用显示器".to_string());
+            return Err(PlatformError::new(ErrorKind::NoDisplays));
         }
 
         let edr_color_space =
@@ -305,7 +307,8 @@ impl Blackout {
                 saved_brightness: None,
                 closed: false,
             };
-            present_zero_frame(&queue, &surface.layer)?;
+            present_zero_frame(&queue, &surface.layer)
+                .map_err(PlatformError::wrap(ErrorKind::BlackoutSurface))?;
             surfaces.push(surface);
         }
 
@@ -392,52 +395,31 @@ impl Blackout {
         })
     }
 
-    pub fn rebuild(previous: Option<Self>) -> Result<Self, String> {
+    pub fn rebuild(previous: Option<Self>) -> PlatformResult<Self> {
         drop(previous);
         Self::new()
     }
 
-    pub fn refresh(&self) -> Result<(), RefreshError> {
+    pub fn refresh(&self) -> PlatformResult<()> {
         for surface in &self.surfaces {
-            present_zero_frame(&self.queue, &surface.layer).map_err(RefreshError::SurfaceLost)?;
+            present_zero_frame(&self.queue, &surface.layer)
+                .map_err(PlatformError::wrap(ErrorKind::BlackoutPresent))?;
             surface.window.setLevel(NSScreenSaverWindowLevel);
             surface.window.orderFrontRegardless();
         }
         Ok(())
     }
 
-    pub fn report(&self) -> String {
-        let total = self.surfaces.len();
-        let backlight_count = self.surfaces.iter().filter(|s| s.backlight_zeroed).count();
-        let edr_count = self.surfaces.iter().filter(|s| s.edr).count();
-        let both_count = self
-            .surfaces
-            .iter()
-            .filter(|s| s.backlight_zeroed && s.edr)
-            .count();
-
-        if both_count == total {
-            format!("{total} 块显示器：Metal EDR + 硬件背光关闭 (0 nit)")
-        } else if backlight_count == total && edr_count == 0 {
-            format!("{total} 块显示器：硬件背光关闭 (0 nit)")
-        } else if edr_count == total && backlight_count == 0 {
-            format!("{total} 块显示器：Metal EDR / 线性 0 nit")
-        } else if backlight_count > 0 || edr_count > 0 {
-            let mut parts = Vec::new();
-            if backlight_count > 0 {
-                parts.push(format!("{backlight_count} 块硬件背光关闭"));
-            }
-            let edr_only = edr_count.saturating_sub(both_count);
-            if edr_only > 0 {
-                parts.push(format!("{edr_only} 块 Metal EDR"));
-            }
-            let sdr_only = total.saturating_sub(backlight_count + edr_only);
-            if sdr_only > 0 {
-                parts.push(format!("{sdr_only} 块纯黑覆盖"));
-            }
-            format!("0 nit 保护：{}", parts.join(" · "))
-        } else {
-            format!("{total} 块显示器：Metal 纯黑覆盖")
+    pub fn report(&self) -> OutputReport {
+        OutputReport {
+            displays: self.surfaces.len(),
+            hdr: self.surfaces.iter().filter(|s| s.edr).count(),
+            backlight_off: self.surfaces.iter().filter(|s| s.backlight_zeroed).count(),
+            hdr_and_backlight_off: self
+                .surfaces
+                .iter()
+                .filter(|s| s.edr && s.backlight_zeroed)
+                .count(),
         }
     }
 }
@@ -485,7 +467,7 @@ fn present_zero_frame(
 
     let command_buffer = queue
         .commandBuffer()
-        .ok_or_else(|| "无法创建 Metal 命令缓冲区".to_string())?;
+        .ok_or_else(|| "no Metal command buffer".to_string())?;
     if let Some(encoder) = command_buffer.renderCommandEncoderWithDescriptor(&pass) {
         encoder.endEncoding();
     }

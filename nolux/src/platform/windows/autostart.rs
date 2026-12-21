@@ -4,7 +4,7 @@
 //!   entry so a non-admin copy can never start alongside the elevated instance.
 
 use super::session::{is_process_elevated, to_wide};
-use crate::platform::AutostartMode;
+use crate::platform::{current_exe, AutostartMode, ErrorKind, PlatformError, PlatformResult};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -20,27 +20,26 @@ const TASK_NAME: &str = "Nolux";
 const RUN_SUBKEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 const RUN_VALUE_NAME: PCWSTR = w!("Nolux");
 
-fn run_tool(program: &str, args: &[&str]) -> Result<Output, String> {
-    Command::new(program)
+fn run_schtasks(args: &[&str]) -> PlatformResult<Output> {
+    Command::new("schtasks.exe")
         .args(args)
         .creation_flags(CREATE_NO_WINDOW.0)
         .output()
-        .map_err(|error| format!("无法运行 {program}：{error}"))
+        .map_err(|error| PlatformError::with_detail(ErrorKind::ToolLaunch, format!("schtasks.exe: {error}")))
 }
 
-fn task_error(action: &str, output: &Output) -> String {
-    let details = String::from_utf8_lossy(&output.stderr);
-    let details = details.trim();
-    if details.is_empty() {
-        format!("{action}失败（计划程序退出码 {:?}）", output.status.code())
+fn task_error(kind: ErrorKind, output: &Output) -> PlatformError {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr.trim();
+    if stderr.is_empty() {
+        PlatformError::with_detail(kind, format!("exit code {:?}", output.status.code()))
     } else {
-        format!("{action}失败：{details}")
+        PlatformError::with_detail(kind, stderr)
     }
 }
 
-fn has_scheduled_task() -> Result<bool, String> {
-    let output = run_tool("schtasks.exe", &["/Query", "/TN", TASK_NAME])?;
-    Ok(output.status.success())
+fn has_scheduled_task() -> bool {
+    run_schtasks(&["/Query", "/TN", TASK_NAME]).is_ok_and(|output| output.status.success())
 }
 
 fn has_hkcu_run_entry() -> bool {
@@ -57,7 +56,7 @@ fn has_hkcu_run_entry() -> bool {
     }
 }
 
-fn write_hkcu_run_entry(command: &str) -> Result<(), String> {
+fn write_hkcu_run_entry(command: &str) -> PlatformResult<()> {
     let wide = to_wide(command);
     let bytes = unsafe {
         std::slice::from_raw_parts(
@@ -69,90 +68,88 @@ fn write_hkcu_run_entry(command: &str) -> Result<(), String> {
         let mut key = HKEY::default();
         RegOpenKeyExW(HKEY_CURRENT_USER, RUN_SUBKEY, 0, KEY_SET_VALUE, &mut key)
             .ok()
-            .map_err(|e| format!("无法打开用户启动项注册表键：{e}"))?;
-        let res = RegSetValueExW(key, RUN_VALUE_NAME, 0, REG_SZ, Some(bytes)).ok();
+            .map_err(PlatformError::wrap(ErrorKind::AutostartRegistry))?;
+        let result = RegSetValueExW(key, RUN_VALUE_NAME, 0, REG_SZ, Some(bytes)).ok();
         let _ = RegCloseKey(key);
-        res.map_err(|e| format!("写入开机自动启动项失败：{e}"))
+        result.map_err(PlatformError::wrap(ErrorKind::AutostartRegistry))
     }
 }
 
-fn delete_hkcu_run_entry() -> Result<(), String> {
+fn delete_hkcu_run_entry() -> PlatformResult<()> {
     unsafe {
         let mut key = HKEY::default();
         if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_SUBKEY, 0, KEY_SET_VALUE, &mut key).is_err() {
             return Ok(());
         }
-        let res = RegDeleteValueW(key, RUN_VALUE_NAME).ok();
+        let result = RegDeleteValueW(key, RUN_VALUE_NAME).ok();
         let _ = RegCloseKey(key);
-        match res {
+        match result {
             Ok(()) => Ok(()),
             Err(error) if error == Error::from(ERROR_FILE_NOT_FOUND) => Ok(()),
-            Err(error) => Err(format!("删除用户开机启动项失败：{error}")),
+            Err(error) => Err(PlatformError::with_detail(ErrorKind::AutostartRegistry, error)),
         }
     }
 }
 
-fn create_elevated_task(command: &str) -> Result<(), String> {
-    let output = run_tool(
-        "schtasks.exe",
-        &[
-            "/Create", "/TN", TASK_NAME, "/SC", "ONLOGON", "/RL", "HIGHEST", "/TR", command, "/F",
-        ],
-    )?;
+fn create_elevated_task(command: &str) -> PlatformResult<()> {
+    let output = run_schtasks(&[
+        "/Create", "/TN", TASK_NAME, "/SC", "ONLOGON", "/RL", "HIGHEST", "/TR", command, "/F",
+    ])?;
     if !output.status.success() {
-        return Err(task_error("创建最高权限登录任务", &output));
+        return Err(task_error(ErrorKind::AutostartTaskCreate, &output));
     }
     Ok(())
 }
 
-fn delete_elevated_task_if_present(elevated: bool) -> Result<(), String> {
-    if !has_scheduled_task().unwrap_or(false) {
+fn delete_elevated_task_if_present(elevated: bool) -> PlatformResult<()> {
+    if !has_scheduled_task() {
         return Ok(());
     }
-    let output = run_tool("schtasks.exe", &["/Delete", "/TN", TASK_NAME, "/F"])?;
+    let output = run_schtasks(&["/Delete", "/TN", TASK_NAME, "/F"])?;
     if !output.status.success() {
         if !elevated {
-            return Err("检测到管理员开机任务：请升级或以管理员身份运行后再关闭".to_string());
+            return Err(PlatformError::new(ErrorKind::AutostartTaskNeedsAdmin));
         }
-        return Err(task_error("删除登录任务", &output));
+        return Err(task_error(ErrorKind::AutostartTaskDelete, &output));
     }
     Ok(())
 }
 
-pub fn current_mode() -> Result<AutostartMode, String> {
-    if has_scheduled_task().unwrap_or(false) {
-        return Ok(AutostartMode::ElevatedTask);
-    }
-    if has_hkcu_run_entry() {
-        return Ok(AutostartMode::UserRun);
-    }
-    Ok(AutostartMode::None)
+fn current_startup_command() -> PlatformResult<String> {
+    Ok(startup_command(&current_exe()?))
 }
 
-pub fn is_enabled() -> Result<bool, String> {
-    Ok(current_mode()? != AutostartMode::None)
+pub fn current_mode() -> AutostartMode {
+    if has_scheduled_task() {
+        AutostartMode::ElevatedTask
+    } else if has_hkcu_run_entry() {
+        AutostartMode::UserRun
+    } else {
+        AutostartMode::None
+    }
+}
+
+pub fn is_enabled() -> bool {
+    current_mode() != AutostartMode::None
 }
 
 /// Refreshes the stored executable path on startup without changing standard vs elevated
 /// autostart mode unless permanent admin mode (`prefer_elevated`) is active.
-pub fn refresh_if_enabled(prefer_elevated: bool) -> Result<AutostartMode, String> {
-    let mode = current_mode()?;
+pub fn refresh_if_enabled(prefer_elevated: bool) -> PlatformResult<AutostartMode> {
+    let mode = current_mode();
     if mode == AutostartMode::None {
         return Ok(AutostartMode::None);
     }
-    let exe = std::env::current_exe().map_err(|error| format!("无法确定程序位置：{error}"))?;
-    let command = startup_command(&exe);
-    let can_elevate = prefer_elevated && is_process_elevated();
+    let command = current_startup_command()?;
     match mode {
+        AutostartMode::UserRun if prefer_elevated && is_process_elevated() => {
+            create_elevated_task(&command)?;
+            let _ = delete_hkcu_run_entry();
+            Ok(AutostartMode::ElevatedTask)
+        }
         AutostartMode::UserRun => {
-            if can_elevate {
-                create_elevated_task(&command)?;
-                let _ = delete_hkcu_run_entry();
-                Ok(AutostartMode::ElevatedTask)
-            } else {
-                write_hkcu_run_entry(&command)?;
-                Ok(AutostartMode::UserRun)
-            }
+            write_hkcu_run_entry(&command)?;
+            Ok(AutostartMode::UserRun)
         }
         AutostartMode::ElevatedTask => {
             if is_process_elevated() {
@@ -168,43 +165,30 @@ pub fn refresh_if_enabled(prefer_elevated: bool) -> Result<AutostartMode, String
 /// Called during permanent upgrade to Admin mode:
 /// removes any non-admin `HKCU\Run` entry and migrates autostart (if previously enabled)
 /// to an elevated `HIGHEST` logon task so no non-admin instance will ever launch again.
-pub fn migrate_to_admin_mode() -> Result<bool, String> {
-    let had_run = has_hkcu_run_entry();
-    let had_task = has_scheduled_task().unwrap_or(false);
+pub fn migrate_to_admin_mode() -> PlatformResult<bool> {
+    let was_enabled = has_hkcu_run_entry() || has_scheduled_task();
     let _ = delete_hkcu_run_entry();
-
-    if had_run || had_task {
-        let exe = std::env::current_exe().map_err(|error| format!("无法确定程序位置：{error}"))?;
-        let command = startup_command(&exe);
-        create_elevated_task(&command)?;
-        Ok(true)
-    } else {
-        Ok(false)
+    if was_enabled {
+        create_elevated_task(&current_startup_command()?)?;
     }
+    Ok(was_enabled)
 }
 
 /// Called during downgrade back to Standard mode:
 /// removes the elevated scheduled task and preserves autostart via `HKCU\Run` if it was enabled.
-pub fn migrate_to_standard_mode() -> Result<bool, String> {
-    let had_run = has_hkcu_run_entry();
-    let had_task = has_scheduled_task().unwrap_or(false);
+pub fn migrate_to_standard_mode() -> PlatformResult<bool> {
+    let was_enabled = has_hkcu_run_entry() || has_scheduled_task();
     delete_elevated_task_if_present(true)?;
-
-    if had_run || had_task {
-        let exe = std::env::current_exe().map_err(|error| format!("无法确定程序位置：{error}"))?;
-        let command = startup_command(&exe);
-        write_hkcu_run_entry(&command)?;
-        Ok(true)
-    } else {
-        Ok(false)
+    if was_enabled {
+        write_hkcu_run_entry(&current_startup_command()?)?;
     }
+    Ok(was_enabled)
 }
 
-pub fn set_enabled(enabled: bool) -> Result<(), String> {
+pub fn set_enabled(enabled: bool) -> PlatformResult<()> {
     let elevated = is_process_elevated();
     if enabled {
-        let exe = std::env::current_exe().map_err(|error| format!("无法确定程序位置：{error}"))?;
-        let command = startup_command(&exe);
+        let command = current_startup_command()?;
         if elevated {
             create_elevated_task(&command)?;
             let _ = delete_hkcu_run_entry();
@@ -228,7 +212,7 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn startup_command_quotes_paths_and_minimizes() {
+    fn startup_command_quotes_paths_and_starts_hidden() {
         assert_eq!(
             startup_command(Path::new(r"C:\Users\Example Apps\Nolux.exe")),
             "\"C:\\Users\\Example Apps\\Nolux.exe\" --autostart"

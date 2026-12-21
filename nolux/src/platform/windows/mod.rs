@@ -13,7 +13,11 @@ pub use session::{is_process_elevated, SessionLockWatcher};
 pub use suppression::SuppressionMonitor;
 
 use crate::config::Config;
-use crate::platform::{DowngradeResult, LaunchOptions, LockServiceStatus, TrayCommand, UpgradeResult};
+use crate::i18n::{self, fill, Locale};
+use crate::platform::{
+    DowngradeResult, ErrorKind, LaunchNotice, LaunchOptions, LockServiceStatus, PlatformError,
+    PlatformKind, PlatformResult, TrayCommand, UpgradeResult,
+};
 use crate::state::InputKind;
 use gpui::{App, TrayEvent, TrayIconData, TrayIconOptions, TrayMenuItem, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -30,22 +34,31 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+pub const KIND: PlatformKind = PlatformKind::Windows;
 pub const SUPPORTS_ADMIN_LOCK_SERVICE: bool = true;
 pub const GLOBAL_BLACKOUT_HOTKEY_LABEL: Option<&str> = None;
-pub const UI_FONT_FAMILY: &str = "Microsoft YaHei UI";
 pub const MONO_FONT_FAMILY: &str = "Cascadia Mono";
-pub const DEFAULT_OUTPUT_REPORT: &str = "HDR10 / ST 2084 · 进入保护时逐显示器协商";
+
+/// UI font per locale, so CJK text uses the correct regional glyph forms
+/// (Simplified Chinese vs Japanese) and Latin text uses the native Windows UI face.
+pub fn ui_font_family(locale: Locale) -> &'static str {
+    match locale {
+        Locale::En => "Segoe UI",
+        Locale::Zh => "Microsoft YaHei UI",
+        Locale::Ja => "Yu Gothic UI",
+    }
+}
 
 static LAST_INPUT_KIND: AtomicU8 = AtomicU8::new(0);
 
 pub struct PlatformSession;
 
 impl PlatformSession {
-    pub fn init() -> Result<Self, String> {
+    pub fn init() -> PlatformResult<Self> {
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             blackout::register_blackout_class(Some(blackout_wnd_proc))
-                .map_err(|e| format!("注册黑屏窗口类失败：{e}"))?;
+                .map_err(PlatformError::wrap(ErrorKind::GraphicsInit))?;
             // Prevent the legacy Windows saver and unlocked display timeout from racing us.
             SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED);
         }
@@ -79,12 +92,8 @@ impl InputMonitor {
         !self.mouse_hook.0.is_null() && !self.keyboard_hook.0.is_null()
     }
 
-    pub fn startup_warning(&self) -> Option<&str> {
-        if self.is_healthy() {
-            None
-        } else {
-            Some("全局输入钩子安装失败：输入重置可能不准确")
-        }
+    pub fn startup_warning(&self) -> Option<PlatformError> {
+        (!self.is_healthy()).then(|| PlatformError::new(ErrorKind::InputHooks))
     }
 
     pub fn snapshot(&self) -> (u32, u32, InputKind) {
@@ -144,24 +153,21 @@ impl Drop for InputMonitor {
 }
 
 fn build_tray_menu(paused: bool) -> Vec<TrayMenuItem> {
+    let t = i18n::t();
     vec![
         TrayMenuItem::status(if paused {
-            "Nolux · 已暂停"
+            t.tray_status_paused
         } else {
-            "Nolux · 0 nit 监测中"
+            t.tray_status_monitoring
         }),
-        TrayMenuItem::action("show", "显示控制面板"),
-        TrayMenuItem::action("black-now", "立即黑屏"),
+        TrayMenuItem::action("show", t.tray_show),
+        TrayMenuItem::action("black-now", t.tray_black_out),
         TrayMenuItem::action(
             "toggle-pause",
-            if paused {
-                "继续自动黑屏"
-            } else {
-                "暂停自动黑屏"
-            },
+            if paused { t.tray_resume } else { t.tray_pause },
         ),
         TrayMenuItem::separator(),
-        TrayMenuItem::action("quit", "退出"),
+        TrayMenuItem::action("quit", t.tray_quit),
     ]
 }
 
@@ -170,16 +176,16 @@ pub struct TrayController {
 }
 
 impl TrayController {
-    pub fn install(cx: &App, paused: bool) -> Result<Self, String> {
+    pub fn install(cx: &App, paused: bool) -> PlatformResult<Self> {
         let icon = TrayIconData::from_image_bytes(include_bytes!("../../../assets/nolux.png"))
-            .map_err(|error| error.to_string())?;
+            .map_err(PlatformError::wrap(ErrorKind::TrayInit))?;
         cx.set_tray_icon(TrayIconOptions {
             icon,
-            tooltip: "Nolux · 零光".into(),
+            tooltip: i18n::t().app_title.into(),
             menu: build_tray_menu(paused),
             menu_on_left_click: false,
         })
-        .map_err(|error| error.to_string())?;
+        .map_err(PlatformError::wrap(ErrorKind::TrayInit))?;
 
         let pending = Arc::new(AtomicU8::new(0));
         let pending_cb = Arc::clone(&pending);
@@ -203,8 +209,15 @@ impl TrayController {
         Ok(Self { pending })
     }
 
+    /// Rebuilds the menu for the current pause state and locale.
     pub fn sync_state(&self, paused: bool, cx: &App) {
         let _ = cx.update_tray_menu(build_tray_menu(paused));
+    }
+
+    /// Re-renders every tray string after a locale change.
+    pub fn refresh_locale(&self, paused: bool, cx: &App) {
+        let _ = cx.update_tray_tooltip(i18n::t().app_title);
+        self.sync_state(paused, cx);
     }
 
     pub fn take_command(&self) -> Option<TrayCommand> {
@@ -257,7 +270,7 @@ pub fn query_lock_service_status() -> LockServiceStatus {
     lock_service::query_status()
 }
 
-pub fn set_lock_service_enabled(enabled: bool) -> Result<(), String> {
+pub fn set_lock_service_enabled(enabled: bool) -> PlatformResult<()> {
     if enabled {
         lock_service::install_and_start_service()
     } else {
@@ -271,8 +284,8 @@ pub fn upgrade_to_admin(config: &mut Config) -> UpgradeResult {
             Ok(()) => {
                 config.admin_mode = true;
                 config.save();
-                let autostart_enabled = autostart::migrate_to_admin_mode()
-                    .unwrap_or_else(|_| autostart::is_enabled().unwrap_or(false));
+                let autostart_enabled =
+                    autostart::migrate_to_admin_mode().unwrap_or_else(|_| autostart::is_enabled());
                 instance::replace_non_admin_instances(None);
                 UpgradeResult::CompletedInline { autostart_enabled }
             }
@@ -299,10 +312,10 @@ pub fn downgrade_to_standard(
     instance_guard: &mut Option<InstanceGuard>,
 ) -> DowngradeResult {
     if let Err(error) = lock_service::uninstall_service() {
-        return DowngradeResult::Failed(format!("卸载锁屏保护服务失败：{error}"));
+        return DowngradeResult::Failed(error);
     }
     if let Err(error) = autostart::migrate_to_standard_mode() {
-        return DowngradeResult::Failed(format!("迁移开机启动项失败：{error}"));
+        return DowngradeResult::Failed(error);
     }
 
     config.admin_mode = false;
@@ -319,15 +332,20 @@ pub fn downgrade_to_standard(
 }
 
 pub fn show_error_dialog(message: &str) {
-    let wide = session::to_wide(message);
+    let text = session::to_wide(message);
+    let caption = session::to_wide(i18n::t().app_title);
     unsafe {
         MessageBoxW(
             None,
-            windows::core::PCWSTR(wide.as_ptr()),
-            windows::core::w!("Nolux · 零光"),
+            windows::core::PCWSTR(text.as_ptr()),
+            windows::core::PCWSTR(caption.as_ptr()),
             MB_OK | MB_ICONERROR,
         );
     }
+}
+
+fn show_startup_failure(error: &str) {
+    show_error_dialog(&fill(i18n::t().dialog_startup_failed, &[("error", &error)]));
 }
 
 pub fn entry_point() {
@@ -339,6 +357,10 @@ pub fn entry_point() {
     if has_flag(&args, "--lock-worker") {
         std::process::exit(lock_worker::run_lock_worker());
     }
+
+    // The UI language must be known before any dialog or tray text is produced.
+    let config = Config::load();
+    i18n::set_locale(config.language);
 
     let autostart = has_flag(&args, "--autostart");
     let smoke_test = has_flag(&args, "--smoke-test");
@@ -355,12 +377,7 @@ pub fn entry_point() {
         return;
     }
 
-    let config = Config::load();
-    let mut initial_notice = if downgraded {
-        Some("已切换回标准模式：锁屏保护服务已卸载，当前无需管理员权限运行".to_string())
-    } else {
-        None
-    };
+    let mut launch_notice = downgraded.then_some(LaunchNotice::Downgraded);
 
     if !smoke_test && config.admin_mode && !is_process_elevated() {
         let forward = if autostart { "--autostart" } else { "" };
@@ -377,15 +394,10 @@ pub fn entry_point() {
                 return;
             }
             Err(session::ElevationLaunchError::Cancelled) => {
-                initial_notice = Some(
-                    "已取消本次管理员授权：当前临时以标准模式运行（可随时点击“升级到管理员模式”）"
-                        .to_string(),
-                );
+                launch_notice = Some(LaunchNotice::ElevationCancelled);
             }
             Err(session::ElevationLaunchError::Failed(error)) => {
-                initial_notice = Some(format!(
-                    "自动进入管理员模式失败（{error}）：已回退到标准模式"
-                ));
+                launch_notice = Some(LaunchNotice::ElevationFailed(error));
             }
         }
     }
@@ -409,15 +421,15 @@ pub fn entry_point() {
         autostart,
         smoke_test,
         instance_guard,
-        initial_notice,
+        launch_notice,
     }) {
-        show_error_dialog(&format!("Nolux 启动失败\n\n{error}"));
+        show_startup_failure(&error);
     }
 }
 
 fn run_upgrade_to_admin(replace_pid: Option<u32>, autostart: bool) {
     if !is_process_elevated() {
-        show_error_dialog("升级到管理员模式需要管理员权限。");
+        show_error_dialog(i18n::t().dialog_upgrade_needs_admin);
         std::process::exit(1);
     }
 
@@ -427,8 +439,9 @@ fn run_upgrade_to_admin(replace_pid: Option<u32>, autostart: bool) {
 
     if let Err(error) = lock_service::install_and_start_service() {
         session::append_lock_log(&format!("upgrade-admin service install failed: {error}"));
-        show_error_dialog(&format!(
-            "安装锁屏保护服务失败，已保留原有标准模式进程。\n\n{error}"
+        show_error_dialog(&fill(
+            i18n::t().dialog_service_install_failed,
+            &[("error", &error.localized())],
         ));
         std::process::exit(1);
     }
@@ -437,12 +450,11 @@ fn run_upgrade_to_admin(replace_pid: Option<u32>, autostart: bool) {
     config.admin_mode = true;
     config.save();
 
-    let autostart_note = match autostart::migrate_to_admin_mode() {
-        Ok(true) => "，自启已迁移",
-        Ok(false) => "",
+    let autostart_migrated = match autostart::migrate_to_admin_mode() {
+        Ok(migrated) => migrated,
         Err(error) => {
             session::append_lock_log(&format!("upgrade-admin autostart migration warning: {error}"));
-            ""
+            false
         }
     };
 
@@ -458,11 +470,9 @@ fn run_upgrade_to_admin(replace_pid: Option<u32>, autostart: bool) {
         autostart,
         smoke_test: false,
         instance_guard: Some(instance_guard),
-        initial_notice: Some(format!(
-            "已切换至管理员完整模式 · 锁屏服务运行中{autostart_note}"
-        )),
+        launch_notice: Some(LaunchNotice::AdminModeActivated { autostart_migrated }),
     }) {
-        show_error_dialog(&format!("Nolux 启动失败\n\n{error}"));
+        show_startup_failure(&error);
     }
 }
 

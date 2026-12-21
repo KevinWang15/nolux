@@ -2,7 +2,7 @@ use super::lock_worker::EXIT_CODE_DESKTOP_SWITCH;
 use super::power_policy::apply_keep_display_on_lock;
 use super::session::{append_lock_log, is_session_locked, to_wide, wide_ptr_to_string};
 use crate::config::Config;
-use crate::platform::LockServiceStatus;
+use crate::platform::{current_exe, ErrorKind, LockServiceStatus, PlatformError, PlatformResult};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -48,7 +48,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 pub const SERVICE_NAME: &str = "NoluxService";
-const SERVICE_DISPLAY_NAME: &str = "Nolux 锁屏 0 nit 保护服务";
+const SERVICE_DISPLAY_NAME: &str = "Nolux Lock Screen 0-nit Protection";
 const NO_ACTIVE_SESSION: u32 = 0xFFFF_FFFF;
 
 pub fn service_bin_path(exe: &Path) -> String {
@@ -56,15 +56,20 @@ pub fn service_bin_path(exe: &Path) -> String {
 }
 
 pub fn query_status() -> LockServiceStatus {
-    let expected = match std::env::current_exe() {
+    let expected = match current_exe() {
         Ok(exe) => service_bin_path(&exe),
-        Err(error) => return LockServiceStatus::Error(error.to_string()),
+        Err(error) => return LockServiceStatus::QueryFailed(error),
     };
 
     unsafe {
         let scm = match OpenSCManagerW(None, None, SC_MANAGER_CONNECT) {
             Ok(h) => h,
-            Err(error) => return LockServiceStatus::Error(format!("无法连接服务管理器：{error}")),
+            Err(error) => {
+                return LockServiceStatus::QueryFailed(PlatformError::with_detail(
+                    ErrorKind::ServiceManager,
+                    error,
+                ))
+            }
         };
         let name_wide = to_wide(SERVICE_NAME);
         let service = match OpenServiceW(
@@ -78,7 +83,10 @@ pub fn query_status() -> LockServiceStatus {
                 if error == Error::from(ERROR_SERVICE_DOES_NOT_EXIST) {
                     return LockServiceStatus::NotInstalled;
                 }
-                return LockServiceStatus::Error(format!("无法查询锁屏服务：{error}"));
+                return LockServiceStatus::QueryFailed(PlatformError::with_detail(
+                    ErrorKind::ServiceQuery,
+                    error,
+                ));
             }
         };
 
@@ -89,7 +97,7 @@ pub fn query_status() -> LockServiceStatus {
         let _ = CloseServiceHandle(scm);
 
         if !query_ok {
-            return LockServiceStatus::Error("读取服务运行状态失败".to_string());
+            return LockServiceStatus::QueryFailed(PlatformError::new(ErrorKind::ServiceQuery));
         }
         if let Some(actual) = configured_path {
             if !actual.eq_ignore_ascii_case(&expected) {
@@ -125,8 +133,8 @@ unsafe fn read_service_bin_path(service: SC_HANDLE) -> Option<String> {
     Some(wide_ptr_to_string(cfg.lpBinaryPathName.0))
 }
 
-pub fn install_and_start_service() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("无法确定程序路径：{e}"))?;
+pub fn install_and_start_service() -> PlatformResult<()> {
+    let exe = current_exe()?;
     let bin_path = service_bin_path(&exe);
     let name_wide = to_wide(SERVICE_NAME);
     let display_wide = to_wide(SERVICE_DISPLAY_NAME);
@@ -134,7 +142,7 @@ pub fn install_and_start_service() -> Result<(), String> {
 
     unsafe {
         let scm = OpenSCManagerW(None, None, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)
-            .map_err(|e| format!("打开服务管理器失败（需管理员权限）：{e}"))?;
+            .map_err(PlatformError::wrap(ErrorKind::ServiceManager))?;
 
         let service = match OpenServiceW(scm, PCWSTR(name_wide.as_ptr()), SERVICE_ALL_ACCESS) {
             Ok(existing) => {
@@ -159,7 +167,7 @@ pub fn install_and_start_service() -> Result<(), String> {
                 ) {
                     let _ = CloseServiceHandle(existing);
                     let _ = CloseServiceHandle(scm);
-                    return Err(format!("更新锁屏服务配置失败：{error}"));
+                    return Err(PlatformError::with_detail(ErrorKind::ServiceInstall, error));
                 }
                 existing
             }
@@ -181,7 +189,7 @@ pub fn install_and_start_service() -> Result<(), String> {
                 Ok(created) => created,
                 Err(error) => {
                     let _ = CloseServiceHandle(scm);
-                    return Err(format!("创建锁屏保护服务失败：{error}"));
+                    return Err(PlatformError::with_detail(ErrorKind::ServiceInstall, error));
                 }
             },
         };
@@ -190,7 +198,7 @@ pub fn install_and_start_service() -> Result<(), String> {
             if error != Error::from(ERROR_SERVICE_ALREADY_RUNNING) {
                 let _ = CloseServiceHandle(service);
                 let _ = CloseServiceHandle(scm);
-                return Err(format!("启动锁屏保护服务失败：{error}"));
+                return Err(PlatformError::with_detail(ErrorKind::ServiceStart, error));
             }
         }
 
@@ -198,7 +206,7 @@ pub fn install_and_start_service() -> Result<(), String> {
         let _ = CloseServiceHandle(service);
         let _ = CloseServiceHandle(scm);
         if !started {
-            return Err("锁屏保护服务未能在 10 秒内进入运行状态".to_string());
+            return Err(PlatformError::new(ErrorKind::ServiceStartTimeout));
         }
     }
 
@@ -208,11 +216,11 @@ pub fn install_and_start_service() -> Result<(), String> {
     Ok(())
 }
 
-pub fn uninstall_service() -> Result<(), String> {
+pub fn uninstall_service() -> PlatformResult<()> {
     let name_wide = to_wide(SERVICE_NAME);
     unsafe {
         let scm = OpenSCManagerW(None, None, SC_MANAGER_CONNECT)
-            .map_err(|e| format!("打开服务管理器失败（需管理员权限）：{e}"))?;
+            .map_err(PlatformError::wrap(ErrorKind::ServiceManager))?;
         let service = match OpenServiceW(scm, PCWSTR(name_wide.as_ptr()), SERVICE_ALL_ACCESS) {
             Ok(h) => h,
             Err(error) => {
@@ -221,7 +229,7 @@ pub fn uninstall_service() -> Result<(), String> {
                     apply_keep_display_on_lock(false);
                     return Ok(());
                 }
-                return Err(format!("打开锁屏保护服务失败：{error}"));
+                return Err(PlatformError::with_detail(ErrorKind::ServiceRemove, error));
             }
         };
 
@@ -231,7 +239,7 @@ pub fn uninstall_service() -> Result<(), String> {
         let _ = CloseServiceHandle(scm);
 
         if let Err(error) = delete_res {
-            return Err(format!("删除锁屏保护服务失败：{error}"));
+            return Err(PlatformError::with_detail(ErrorKind::ServiceRemove, error));
         }
     }
 

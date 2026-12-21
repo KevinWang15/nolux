@@ -1,9 +1,12 @@
+//! Dashboard rendering: a pure function of the model and the active locale.
+
+use super::dashboard::{Dashboard, TIMEOUT_PRESETS};
 use super::eclipse::EclipseDial;
-use super::theme::{format_timeout_label, ACCENT_AMBER, ACCENT_EMERALD};
-use super::{
-    Dashboard, StatusSummary, STATUS_BAR_HEIGHT, TIMEOUT_PRESETS, TITLE_BAR_HEIGHT, WINDOW_WIDTH,
-};
+use super::labels::{for_platform, lock_service_description, power_chip, suppression_text, StatusSummary};
+use super::theme::{ACCENT_AMBER, ACCENT_EMERALD};
+use super::{STATUS_BAR_HEIGHT, TITLE_BAR_HEIGHT, WINDOW_WIDTH};
 use crate::config::parse_timeout_seconds;
+use crate::i18n::{self, fill, Locale};
 use crate::platform;
 use crate::state::Suppression;
 use gpui::components::*;
@@ -12,6 +15,7 @@ use gpui::{
     canvas, div, img, linear_color_stop, linear_gradient, prelude::*, px, rgb, Context, Focusable,
     FontWeight, Hsla, IntoElement, KeyDownEvent, MouseButton, Render, SharedString, Window,
 };
+use super::notice::Notice;
 use std::time::Instant;
 
 impl Dashboard {
@@ -100,13 +104,57 @@ impl Dashboard {
             .child(div().text_size(px(11.5)).text_color(text_color).child(label))
     }
 
-    fn render_title_bar(&self, theme: &Theme, status: &StatusSummary) -> impl IntoElement {
-        let (mode_badge_text, mode_badge_color) = if !platform::SUPPORTS_ADMIN_LOCK_SERVICE {
-            ("macOS · ⌃⌘W", BadgeColor::Green)
-        } else if self.is_full_admin_mode() {
-            ("管理员模式", BadgeColor::Green)
+    /// The hero reason line: why Nolux is (or isn't) counting down right now.
+    fn hero_reason(&self) -> &'static str {
+        let t = i18n::t();
+        if self.preview_eclipse && !self.state.is_active() {
+            t.reason_preview
+        } else if let Some(reason) = suppression_text(self.suppression) {
+            reason
+        } else if self.state.is_paused() {
+            t.reason_paused
+        } else if self.state.is_active() {
+            t.reason_protecting
         } else {
-            ("标准模式", BadgeColor::Amber)
+            t.reason_idle
+        }
+    }
+
+    fn render_language_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current: SharedString = i18n::locale().code().into();
+        segmented_control("language-switcher", current)
+            .size(ComponentSize::Xs)
+            .items(
+                Locale::ALL
+                    .into_iter()
+                    .map(|locale| SegmentedItem::new(locale.code(), locale.native_name())),
+            )
+            .on_change(cx.listener(|this, code: &SharedString, window, cx| {
+                if let Some(locale) = Locale::parse(code) {
+                    this.set_language(locale, window, cx);
+                    cx.notify();
+                }
+            }))
+    }
+
+    fn render_title_bar(
+        &self,
+        theme: &Theme,
+        status: &StatusSummary,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = i18n::t();
+        let mode_badge_text: SharedString = if !platform::SUPPORTS_ADMIN_LOCK_SERVICE {
+            format!("macOS · {}", platform::GLOBAL_BLACKOUT_HOTKEY_LABEL.unwrap_or_default()).into()
+        } else if self.is_full_admin_mode() {
+            t.mode_badge_admin.into()
+        } else {
+            t.mode_badge_standard.into()
+        };
+        let mode_badge_color = if !platform::SUPPORTS_ADMIN_LOCK_SERVICE || self.is_full_admin_mode() {
+            BadgeColor::Green
+        } else {
+            BadgeColor::Amber
         };
 
         window_title_bar()
@@ -128,12 +176,13 @@ impl Dashboard {
                         div()
                             .text_size(px(12.))
                             .text_color(theme.muted_foreground)
-                            .child("· 零光"),
+                            .child(format!("· {}", t.brand_subtitle)),
                     ),
             )
             .trailing(
                 h_stack()
                     .spacing(px(6.))
+                    .child(self.render_language_switcher(cx))
                     .child(
                         badge(mode_badge_text)
                             .color(mode_badge_color)
@@ -157,11 +206,8 @@ impl Dashboard {
     ) -> impl IntoElement {
         let is_monitoring = self.is_monitoring();
         let previewing = self.preview_eclipse && !self.state.is_active();
-        let reason: &'static str = if previewing {
-            "点击即刻进入全食 · 任意键鼠唤醒"
-        } else {
-            self.current_reason()
-        };
+        let t = i18n::t();
+        let reason = self.hero_reason();
         let eyebrow_icon = if self.state.is_active() || previewing {
             LucideIcon::Moon
         } else if self.state.is_paused() {
@@ -178,7 +224,7 @@ impl Dashboard {
             rgb(0x18_14_0d).into()
         };
         let obsidian_bottom: Hsla = rgb(0x09_0e_14).into();
-        let (power_label, power_full) = self.power_chip_text();
+        let (power_label, power_full) = power_chip(self.monitor.power_status());
 
         div()
             .w_full()
@@ -310,17 +356,14 @@ impl Dashboard {
                                                     .label(
                                                         match platform::GLOBAL_BLACKOUT_HOTKEY_LABEL {
                                                             Some(hotkey) => {
-                                                                format!("立即黑屏  {hotkey}")
+                                                                format!("{}  {hotkey}", t.action_black_out)
                                                             }
-                                                            None => "立即黑屏".to_string(),
+                                                            None => t.action_black_out.to_string(),
                                                         },
                                                     )
                                                     .leading_icon(LucideIcon::Moon)
                                                     .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.enter_blackout(
-                                                            "手动触发 · 立即进入 0 nit 保护"
-                                                                .to_string(),
-                                                        );
+                                                        this.enter_blackout(Notice::BlackoutManual);
                                                         cx.notify();
                                                     })),
                                             ),
@@ -336,9 +379,9 @@ impl Dashboard {
                                                         .full_width(true)
                                                         .size(ComponentSize::Sm)
                                                         .label(if self.state.is_paused() {
-                                                            "继续"
+                                                            t.action_resume
                                                         } else {
-                                                            "暂停"
+                                                            t.action_pause
                                                         })
                                                         .leading_icon(if self.state.is_paused() {
                                                             LucideIcon::Play
@@ -360,7 +403,7 @@ impl Dashboard {
                                                         .outline()
                                                         .full_width(true)
                                                         .size(ComponentSize::Sm)
-                                                        .label("后台隐藏")
+                                                        .label(t.action_hide)
                                                         .leading_icon(LucideIcon::Minimize2)
                                                         .on_click(cx.listener(
                                                             |this, _, window, cx| {
@@ -377,6 +420,7 @@ impl Dashboard {
     }
 
     fn render_mode_banner(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = i18n::t();
         let emerald: Hsla = rgb(ACCENT_EMERALD).into();
         let amber: Hsla = rgb(ACCENT_AMBER).into();
 
@@ -409,7 +453,7 @@ impl Dashboard {
                                             div()
                                                 .text_size(px(13.5))
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .child("macOS 原生模式 · 零权限运行"),
+                                                .child(t.mac_mode_title),
                                         ),
                                 )
                                 .child(
@@ -419,7 +463,7 @@ impl Dashboard {
                                             div()
                                                 .text_size(px(11.5))
                                                 .text_color(theme.muted_foreground)
-                                                .child("全局黑屏快捷键"),
+                                                .child(t.mac_hotkey_label),
                                         )
                                         .child(
                                             kbd(hotkey)
@@ -435,18 +479,16 @@ impl Dashboard {
                                 .flex_wrap()
                                 .items_center()
                                 .gap(px(6.))
-                                .child(self.capability_chip("Metal EDR 0 nit", true, theme))
-                                .child(self.capability_chip("IOKit 视频防黑屏", true, theme))
-                                .child(self.capability_chip("无需管理员／辅助功能权限", true, theme)),
+                                .child(self.capability_chip(t.chip_metal_edr, true, theme))
+                                .child(self.capability_chip(t.chip_iokit_guard, true, theme))
+                                .child(self.capability_chip(t.chip_no_permissions, true, theme)),
                         )
                         .child(
                             div()
                                 .text_size(px(12.))
                                 .line_height(px(17.))
                                 .text_color(theme.muted_foreground)
-                                .child(format!(
-                                    "macOS 禁止第三方窗口覆盖系统锁屏（⌃⌘Q）；离席时直接按 {hotkey} 即可进入 0 nit 黑屏，任意键鼠立即唤醒。"
-                                )),
+                                .child(fill(t.mac_lock_note, &[("hotkey", &hotkey)])),
                         ),
                 );
         }
@@ -483,13 +525,13 @@ impl Dashboard {
                                             div()
                                                 .text_size(px(13.5))
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .child("管理员完整模式（永久）"),
+                                                .child(t.admin_mode_title),
                                         )
                                         .child(
                                             badge(if service_ok {
-                                                "锁屏服务运行中"
+                                                t.service_running_badge
                                             } else {
-                                                "锁屏服务未运行"
+                                                t.service_stopped_badge
                                             })
                                             .color(if service_ok {
                                                 BadgeColor::Green
@@ -504,9 +546,7 @@ impl Dashboard {
                                     div()
                                         .text_size(px(12.))
                                         .text_color(theme.muted_foreground)
-                                        .child(
-                                            "桌面与 Win+L 锁屏 0 nit HDR 保护、窗口化视频防黑屏均已就绪，无残留标准进程。",
-                                        ),
+                                        .child(t.admin_mode_desc),
                                 ),
                         )
                         .child(confirm_button(&self.downgrade_confirm)),
@@ -514,9 +554,9 @@ impl Dashboard {
         }
 
         let (mode_title, upgrade_label) = if self.elevated {
-            ("已获取管理员权限 · 尚未启用永久锁屏模式", "启用永久管理员模式")
+            (t.elevated_mode_title, t.enable_admin_action)
         } else {
-            ("标准模式 · 无需管理员权限", "升级到管理员模式")
+            (t.standard_mode_title, t.upgrade_action)
         };
         div()
             .w_full()
@@ -558,19 +598,17 @@ impl Dashboard {
                                     .flex_wrap()
                                     .items_center()
                                     .gap(px(6.))
-                                    .child(self.capability_chip("桌面 0 nit HDR", true, theme))
-                                    .child(self.capability_chip("全屏防黑屏", true, theme))
-                                    .child(self.capability_chip("Win+L 锁屏保护", false, theme))
-                                    .child(self.capability_chip("窗口化视频防黑屏", false, theme)),
+                                    .child(self.capability_chip(t.chip_desktop_hdr, true, theme))
+                                    .child(self.capability_chip(t.chip_fullscreen_guard, true, theme))
+                                    .child(self.capability_chip(t.chip_lock_protection, false, theme))
+                                    .child(self.capability_chip(t.chip_windowed_video, false, theme)),
                             )
                             .child(
                                 div()
                                     .text_size(px(11.5))
                                     .line_height(px(17.))
                                     .text_color(theme.muted_foreground)
-                                    .child(
-                                        "通过一次 UAC 授权永久切换：自动安装锁屏服务、迁移开机自启并清理当前标准进程。",
-                                    ),
+                                    .child(t.upgrade_desc),
                             ),
                     )
                     .child(
@@ -593,14 +631,15 @@ impl Dashboard {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let selected_seconds = self.config.timeout_ms / 1_000;
+        let t = i18n::t();
+        let selected_seconds = self.timeout_seconds();
         let is_custom_timeout = !TIMEOUT_PRESETS.contains(&selected_seconds);
         let selected_key: SharedString = selected_seconds.to_string().into();
 
         let timeout_picker = segmented_control("timeout-segmented", selected_key)
             .size(ComponentSize::Sm)
             .items(TIMEOUT_PRESETS.into_iter().map(|seconds| {
-                SegmentedItem::new(seconds.to_string(), format_timeout_label(seconds))
+                SegmentedItem::new(seconds.to_string(), i18n::duration(seconds))
             }))
             .on_change(cx.listener(|this, value: &SharedString, window, cx| {
                 if let Ok(seconds) = value.parse::<u32>() {
@@ -619,7 +658,7 @@ impl Dashboard {
             .is_focused(window);
         let raw_input = self.timeout_input.read(cx).value().trim();
         let input_invalid = !raw_input.is_empty() && parse_timeout_seconds(raw_input).is_none();
-        let pending_valid = self.timeout_input_pending_valid(cx);
+        let pending_valid = self.timeout_input_pending_value(cx);
         let custom_accent: Hsla = rgb(ACCENT_EMERALD).into();
 
         let custom_seconds_control = div()
@@ -650,7 +689,7 @@ impl Dashboard {
                     Button::icon("apply-custom-timeout", LucideIcon::Check)
                         .primary()
                         .size(ComponentSize::Sm)
-                        .tooltip_text("应用自定义秒数 (Enter)")
+                        .tooltip_text(t.timeout_apply_tooltip)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.commit_timeout_input(true, window, cx);
                             cx.notify();
@@ -668,23 +707,15 @@ impl Dashboard {
             .spacing(px(0.))
             .divided()
             .child(
-                setting_row("无操作阈值")
+                setting_row(t.pref_timeout_title)
                     .py(px(7.))
-                    .description(if platform::SUPPORTS_ADMIN_LOCK_SERVICE {
-                        "预设或输入自定义秒数（桌面与锁屏共用）"
-                    } else {
-                        "预设或输入自定义秒数进入 Metal EDR 0 nit 保护"
-                    })
+                    .description(for_platform(t.pref_timeout_desc_win, t.pref_timeout_desc_mac))
                     .control(timeout_controls),
             )
             .child(
-                setting_row("自动黑屏")
+                setting_row(t.pref_auto_title)
                     .py(px(7.))
-                    .description(if platform::SUPPORTS_ADMIN_LOCK_SERVICE {
-                        "关闭后暂停自动倒计时（含锁屏保护），但仍可随时手动黑屏"
-                    } else {
-                        "关闭后暂停自动倒计时，仍可随时按 ⌃⌘W 手动黑屏"
-                    })
+                    .description(for_platform(t.pref_auto_desc_win, t.pref_auto_desc_mac))
                     .control(
                         toggle("automatic-protection", !self.state.is_paused()).on_change(
                             cx.listener(|this, enabled, _, cx| {
@@ -695,14 +726,14 @@ impl Dashboard {
                     ),
             )
             .child(
-                setting_row("开机自动启动")
+                setting_row(t.pref_login_title)
                     .py(px(7.))
-                    .description(if !platform::SUPPORTS_ADMIN_LOCK_SERVICE {
-                        "登录后自动驻留顶部菜单栏（LaunchAgents，无需管理员）"
+                    .description(if platform::KIND == platform::PlatformKind::MacOs {
+                        t.pref_login_desc_mac
                     } else if self.elevated {
-                        "登录后静默以管理员权限驻留托盘（无 UAC 弹窗）"
+                        t.pref_login_desc_admin
                     } else {
-                        "登录后静默驻留系统托盘（无需管理员权限）"
+                        t.pref_login_desc_standard
                     })
                     .control(toggle("launch-at-login", self.autostart_enabled).on_change(
                         cx.listener(|this, enabled, _, cx| {
@@ -715,9 +746,9 @@ impl Dashboard {
         if platform::SUPPORTS_ADMIN_LOCK_SERVICE && self.elevated {
             rows = rows
                 .child(
-                    setting_row("Win+L 锁屏保护服务")
+                    setting_row(t.pref_lock_service_title)
                         .py(px(7.))
-                        .description(self.lock_service_status.description())
+                        .description(lock_service_description(&self.lock_service_status))
                         .control(
                             toggle(
                                 "lock-screen-protection",
@@ -730,11 +761,9 @@ impl Dashboard {
                         ),
                 )
                 .child(
-                    setting_row("锁屏时保持显示信号")
+                    setting_row(t.pref_keep_display_title)
                         .py(px(7.))
-                        .description(
-                            "将交流锁屏熄屏超时设为“从不”，用 0 nit 替代显示器休眠（关闭或卸载服务时自动恢复）",
-                        )
+                        .description(t.pref_keep_display_desc)
                         .control(
                             toggle("keep-display-on-lock", self.config.keep_display_on_lock)
                                 .on_change(cx.listener(|this, enabled, _, cx| {
@@ -773,7 +802,7 @@ impl Dashboard {
                                     .text_size(px(12.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.muted_foreground)
-                                    .child("保护偏好"),
+                                    .child(t.prefs_title),
                             ),
                     ),
             )
@@ -781,6 +810,7 @@ impl Dashboard {
     }
 
     fn render_output_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = i18n::t();
         h_stack()
             .w_full()
             .justify_between()
@@ -809,14 +839,14 @@ impl Dashboard {
                             .text_size(px(12.))
                             .text_color(theme.muted_foreground)
                             .truncate()
-                            .child(self.output_report.clone()),
+                            .child(self.output.text()),
                     ),
             )
             .child(
                 button("exit")
                     .ghost()
                     .size(ComponentSize::Sm)
-                    .label("退出 Nolux")
+                    .label(t.action_quit)
                     .leading_icon(LucideIcon::Power)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.quit_cleanly(cx);
@@ -825,9 +855,10 @@ impl Dashboard {
     }
 
     fn render_status_bar(&self, theme: &Theme, status: &StatusSummary) -> impl IntoElement {
+        let t = i18n::t();
         let display_count = self.display_layout.len().max(1);
         let footer_hint = if let Some(hotkey) = platform::GLOBAL_BLACKOUT_HOTKEY_LABEL {
-            key_hint(&[hotkey], "黑屏 · 任意键鼠唤醒").into_any_element()
+            key_hint(&[hotkey], t.footer_hotkey_hint).into_any_element()
         } else {
             h_stack()
                 .spacing(px(5.))
@@ -840,7 +871,7 @@ impl Dashboard {
                     div()
                         .text_size(px(11.))
                         .text_color(theme.muted_foreground)
-                        .child("关闭即驻留托盘 · 任意键鼠唤醒"),
+                        .child(t.footer_tray_hint),
                 )
                 .into_any_element()
         };
@@ -866,7 +897,7 @@ impl Dashboard {
                     .child(
                         status_indicator(status.tone)
                             .pulsing(self.is_monitoring())
-                            .label(self.last_event.clone())
+                            .label(self.notice.text())
                             .w_full()
                             .min_w_0(),
                     ),
@@ -879,7 +910,7 @@ impl Dashboard {
                         div()
                             .text_size(px(11.))
                             .text_color(theme.muted_foreground)
-                            .child(format!("{display_count} 块显示器")),
+                            .child(i18n::displays(display_count)),
                     )
                     .child(footer_hint),
             )
@@ -890,11 +921,7 @@ impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let status = self.status();
-        let remaining_ms = {
-            let (now, last_input) = self.input.peek_now_and_last_input();
-            self.state.remaining_ms(now, last_input)
-        };
-        let dial = self.eclipse_dial(&theme, &status, remaining_ms, window);
+        let dial = self.eclipse_dial(&theme, &status, self.remaining_ms(), window);
 
         let measured_body_height = self.measured_body_height.clone();
 
@@ -905,7 +932,7 @@ impl Render for Dashboard {
             .flex_col()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .font_family(platform::UI_FONT_FAMILY)
+            .font_family(platform::ui_font_family(i18n::locale()))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -914,7 +941,7 @@ impl Render for Dashboard {
                     }
                 }),
             )
-            .child(self.render_title_bar(&theme, &status))
+            .child(self.render_title_bar(&theme, &status, cx))
             .child(
                 div()
                     .id("nolux-scroll-body")

@@ -5,7 +5,7 @@ use super::session::{
     to_wide,
 };
 use crate::config::Config;
-use crate::platform::RefreshError;
+use crate::platform::{ErrorKind, PlatformResult};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
@@ -237,13 +237,13 @@ pub fn run_lock_worker() -> i32 {
                 if !needs_rebuild {
                     match active.refresh_topmost() {
                         Ok(()) => {}
-                        Err(RefreshError::SurfaceLost(error)) => {
+                        Err(error) if error.kind == ErrorKind::BlackoutPresent => {
                             append_lock_log(&format!(
                                 "lock-worker surface lost on '{attached_desktop_name}' ({error}); rebuilding"
                             ));
                             needs_rebuild = true;
                         }
-                        Err(RefreshError::ExternallyClosed(error)) => {
+                        Err(error) => {
                             append_lock_log(&format!("lock-worker blackout refresh failed: {error}"));
                             blackout = None;
                             next_black_attempt = Some(Instant::now() + Duration::from_secs(10));
@@ -332,7 +332,7 @@ struct LockBlackoutSession {
     layout: Vec<(i32, i32, i32, i32)>,
 }
 
-fn enter_lock_blackout(started_at: &Instant) -> Result<LockBlackoutSession, String> {
+fn enter_lock_blackout(started_at: &Instant) -> PlatformResult<LockBlackoutSession> {
     let init_elapsed = started_at.elapsed().as_millis() as u64;
     WORKER_ELAPSED_MS.store(init_elapsed, Ordering::Relaxed);
     WAKE_GRACE_UNTIL_MS.store(

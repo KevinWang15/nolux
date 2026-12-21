@@ -8,9 +8,11 @@ This document is for the macOS agent taking over compilation, runtime verificati
 
 The codebase (`nolux`) has been refactored into a clean cross-platform architecture (`src/platform/windows/` and `src/platform/macos/`) sharing `src/state.rs`, `src/config.rs`, and the GPUI dashboard in `src/app/`, and rebranded to **Nolux** (`Nolux · 零光`) with the Total Eclipse icon (`assets/nolux.png`, `assets/nolux.ico`) and monochrome Menu Bar template glyph (`assets/nolux-menubar.png`).
 
+The UI is localized (English default, 简体中文, 日本語) via `src/i18n/`. Platform code never produces UI text: it returns typed `PlatformError`s (`src/platform/error.rs`) and enums, which the app (`src/app/notice.rs`, `src/app/labels.rs`) translates at render time. The checklist below quotes the **English** strings; switch language from the title-bar control to verify the others.
+
 ### Already verified before handover
 - **Windows (`x86_64-pc-windows-gnu`):** `cargo clippy -- -D warnings`, unit tests, release build (`Nolux.exe`), and PE import checks all pass cleanly.
-- **macOS backend (`aarch64-apple-darwin`):** Every file under `src/platform/macos/` (`mod.rs`, `autostart.rs`, `blackout.rs`, `hotkey.rs`, `instance.rs`, `session.rs`, `suppression.rs`, `tray.rs`) plus `src/config.rs`, `src/state.rs`, and `src/platform/mod.rs` was **type-checked and linted on `aarch64-apple-darwin` with `cargo clippy --tests -- -D warnings` (0 errors, 0 warnings)** against the exact locked `objc2 0.6.5` / `objc2-*-0.3.2` / `core-foundation 0.10.1` / `block2 0.6.2` crate versions.
+- **macOS backend (`aarch64-apple-darwin`):** Every file under `src/platform/macos/` (`mod.rs`, `autostart.rs`, `blackout.rs`, `hotkey.rs`, `instance.rs`, `session.rs`, `suppression.rs`, `tray.rs`) plus `src/i18n/`, `src/config.rs`, `src/state.rs`, `src/platform/mod.rs`, and `src/platform/error.rs` was **type-checked and linted on `aarch64-apple-darwin` with `cargo clippy --tests -- -D warnings` (0 errors, 0 warnings)** against the exact locked `objc2 0.6.5` / `objc2-*-0.3.2` / `core-foundation 0.10.1` / `block2 0.6.2` crate versions.
 - **Not yet run on a Mac (your job):**
   - Full link + shader compilation of `gpui_apple` (`xcrun metal` / `metallib` in `third_party/gpui-src/crates/gpui_apple/build.rs`).
   - `cargo test` execution on macOS.
@@ -77,15 +79,20 @@ chmod +x tools/package_macos.sh
 Please test every item below on a real macOS machine (ideally Apple Silicon with built-in XDR display and/or external HDR OLED display, plus multi-monitor if available):
 
 ### A. Smoke Test, Branding & Dashboard UI
-- [ ] Run `./target/release/Nolux --smoke-test` — verify the 820×700 frameless obsidian window opens cleanly with native macOS traffic lights centered inside the 42 pt `WindowTitleBar`, displays the **Nolux** Total Eclipse logo (`assets/nolux.png`), renders Chinese text cleanly in `PingFang SC`, fits all content without scrolling, shows the **`macOS · ⌃⌘W`** header badge, spring-animated timeout `SegmentedControl`, and pinned bottom `StatusBar`, and exits cleanly after 6 seconds.
+- [ ] Run `./target/release/Nolux --smoke-test` — verify the 820×700 frameless obsidian window opens cleanly with native macOS traffic lights centered inside the 42 pt `WindowTitleBar`, displays the **Nolux** Total Eclipse logo (`assets/nolux.png`), renders English in `Helvetica Neue`, fits all content without scrolling, shows the **`macOS · ⌃⌘W`** header badge, spring-animated timeout `SegmentedControl`, and pinned bottom `StatusBar`, and exits cleanly after 6 seconds.
 - [ ] Launch normally (`open dist/Nolux.app` or `./target/release/Nolux`):
   - Verify **no** admin prompt, **no** Accessibility prompt, **no** Input Monitoring prompt, **no** Screen Recording prompt.
   - Verify dragging the top `WindowTitleBar` moves the window smoothly and double-clicking zooms/maximizes cleanly.
   - Verify the Menu Bar eclipse template icon (`nolux-menubar.png`, `setTemplate(true)`) renders crisply at 18×18 pt in **both Light and Dark macOS Menu Bar**.
-  - Test the Menu Bar menu items: **显示控制面板**, **立即黑屏（⌃⌘W）**, **暂停自动黑屏 / 继续自动黑屏** (verify label & status header toggle dynamically in sync with the dashboard toggle!), and **退出**.
+  - Test the Menu Bar menu items: **Show dashboard**, **Black out now (⌃⌘W)**, **Pause auto blackout / Resume auto blackout** (verify label & status header toggle dynamically in sync with the dashboard toggle!), and **Quit**.
   - Verify the Dock / Finder app icon renders cleanly from `Nolux.icns` with transparent squircle corners.
-  - Click the red Close button (`⌘W` / traffic light), Minimize button, or the Hero **后台隐藏** button: verify the window hides cleanly to the Menu Bar while countdown keeps running.
-  - Click Menu Bar → **显示控制面板**: verify the window un-hides, comes to the front across Spaces, and activates properly.
+  - Click the red Close button (`⌘W` / traffic light), Minimize button, or the Hero **Hide** button: verify the window hides cleanly to the Menu Bar while countdown keeps running.
+  - Click Menu Bar → **Show dashboard**: verify the window un-hides, comes to the front across Spaces, and activates properly.
+
+### A2. Languages
+- [ ] Switch the title-bar language control to **中文** and **日本語**: verify the whole dashboard, the status bar notice, the custom-seconds input placeholder/suffix, the window title, and the Menu Bar menu items + status header all re-translate immediately.
+- [ ] Verify CJK text uses `PingFang SC` (中文) and `Hiragino Sans` (日本語) with correct regional glyphs, and the window auto-height still fits all content without clipping.
+- [ ] Quit and relaunch: verify the language persists (`language=zh|ja` in `nolux.ini`).
 
 ### B. Single-Instance Guard
 - [ ] While running (hidden in Menu Bar), launch a second copy of `Nolux`.
@@ -104,14 +111,14 @@ Please test every item below on a real macOS machine (ideally Apple Silicon with
 ### D. Metal EDR / 0-Nit Visual & Multi-Monitor Verification
 - [ ] Verify blackout covers the **entire screen** including the Menu Bar, Dock, notch area (on notched MacBook Pros), and any active macOS Fullscreen Space (`CanJoinAllSpaces | FullScreenAuxiliary`).
 - [ ] Check the display output bar at the bottom of the dashboard after entering & exiting blackout:
-  - On XDR / HDR display: should report `Metal EDR / 线性 0 nit`.
+  - On XDR / HDR display: should report `Metal EDR / linear 0 nit`.
   - Visually verify in a dark room on OLED / Mini-LED XDR that pixels / local dimming zones are completely off (true 0 nit, no gray glow, no white flash on entry).
 - [ ] Multi-monitor test (if available): verify all screens black out simultaneously and hot-plugging/rearranging a display during blackout triggers the `display_layout()` rebuild path cleanly.
 
 ### E. Idle Countdown & IOKit Suppression (Video / Games)
-- [ ] Set timeout to `1 分钟`, leave mouse/keyboard untouched → verify countdown smoothly ticks down from `01:00` to `00:00` with **no false resets from clock jitter** and automatically enters blackout.
+- [ ] Set timeout to `1 min`, leave mouse/keyboard untouched → verify countdown smoothly ticks down from `01:00` to `00:00` with **no false resets from clock jitter** and automatically enters blackout.
 - [ ] Play a video in Safari / Chrome / IINA / VLC (both **windowed** and **fullscreen**):
-  - Verify the Hero status switches to **`已暂缓` / `LOCK`** (`应用持有显示唤醒锁（常见于视频播放）：屏幕保护已暂缓`).
+  - Verify the Hero status switches to **On hold** (`An app holds a display wake lock (often video) — protection on hold`).
   - Pause/close the video → verify suppression clears within ~2–3 seconds and countdown resumes.
   - Check `pmset -g assertions` in Terminal while Nolux is idle: verify Nolux holds `PreventUserIdleDisplaySleep` (`Nolux active display protection`) AND does **not** trigger its own suppression!
 - [ ] **Check fullscreen apps without power assertions:** Test Keynote / fullscreen browser reading / fullscreen Terminal. If any fullscreen app does not hold an IOKit `PreventUserIdleDisplaySleep` assertion and you want it suppressed too, consider adding a non-TCC `CGWindowListCopyWindowInfo` fullscreen check in `src/platform/macos/suppression.rs` (read only `kCGWindowLayer` / `kCGWindowBounds` / `kCGWindowOwnerPID`, never `kCGWindowName`, to avoid Screen Recording prompts).
@@ -119,13 +126,13 @@ Please test every item below on a real macOS machine (ideally Apple Silicon with
 ### F. Screen Lock (`⌃⌘Q`) & Sleep/Wake Transitions
 - [ ] Press **`⌃⌘Q`** to lock macOS:
   - Verify `SessionLockWatcher` receives `com.apple.screenIsLocked`, drops any active blackout, and pauses background IOKit polling.
-  - Unlock via Touch ID / password → verify `com.apple.screenIsUnlocked` resets idle time cleanly, logs `会话已解锁：已恢复桌面监测`, and does **not** immediately black out or pop up the dashboard if it was hidden.
+  - Unlock via Touch ID / password → verify `com.apple.screenIsUnlocked` resets idle time cleanly, shows `Session unlocked · desktop monitoring resumed`, and does **not** immediately black out or pop up the dashboard if it was hidden.
 - [ ] Trigger `⌃⌘W` blackout, then lock with `⌃⌘Q`, then unlock → verify cursor is visible, no stale blackout windows remain, and normal monitoring resumes.
 
 ### G. Autostart (`LaunchAgent`) & Persistence
-- [ ] Toggle **开机自动启动** ON → verify `~/Library/LaunchAgents/com.nolux.app.plist` is created with valid XML (`plutil -lint ~/Library/LaunchAgents/com.nolux.app.plist`) pointing to the executable with `--autostart`.
+- [ ] Toggle **Launch at login** ON → verify `~/Library/LaunchAgents/com.nolux.app.plist` is created with valid XML (`plutil -lint ~/Library/LaunchAgents/com.nolux.app.plist`) pointing to the executable with `--autostart`.
 - [ ] Test `./target/release/Nolux --autostart` → verify it starts directly in the Menu Bar with the dashboard hidden.
-- [ ] Toggle **开机自动启动** OFF → verify the `.plist` file is removed.
+- [ ] Toggle **Launch at login** OFF → verify the `.plist` file is removed.
 - [ ] Change timeout / pause state, quit, relaunch → verify `~/Library/Application Support/Nolux/nolux.ini` persists settings properly.
 
 ---
@@ -134,5 +141,5 @@ Please test every item below on a real macOS machine (ideally Apple Silicon with
 
 1. **Menu Bar / Notch coverage (`NoluxBlackoutWindow`):** `src/platform/macos/blackout.rs` subclasses `NSWindow` (`NoluxBlackoutWindow`) to override `constrainFrameRect:toScreen:` (returning the full screen rect unclamped), `canBecomeKeyWindow -> true`, and `canBecomeMainWindow -> true`, and swallows the wake `KeyDown` event to prevent macOS alert beeps. Verify visually on notched MacBook Pros and multi-monitor setups that the top Menu Bar / notch area is completely covered and keypress wake produces no beep or leaked keystroke.
 2. **Menu Bar template icon crispness:** `assets/nolux-menubar.png` is a 64×64 `@2x` monochrome eclipse crescent rendered with `image.setTemplate(true)` at 18×18 pt. Verify it looks sharp and balanced on Retina and 1x external displays in both Light and Dark Menu Bar.
-3. **Window Close vs App Quit (`Cmd+Q` / Dock icon):** Verify that closing the window (`on_window_should_close`) keeps `NSStatusItem` alive, while `Cmd+Q` or Menu Bar → **退出** cleans up `IOPMAssertion`, `RegisterEventHotKey`, `NSStatusItem`, and `Nolux.lock` cleanly.
+3. **Window Close vs App Quit (`Cmd+Q` / Dock icon):** Verify that closing the window (`on_window_should_close`) keeps `NSStatusItem` alive, while `Cmd+Q` or Menu Bar → **Quit** cleans up `IOPMAssertion`, `RegisterEventHotKey`, `NSStatusItem`, and `Nolux.lock` cleanly.
 4. **Dual-arch universal build (optional):** Once verified on Apple Silicon (`aarch64-apple-darwin`), `lipo` can combine `aarch64-apple-darwin` and `x86_64-apple-darwin` if Intel Mac support is desired.

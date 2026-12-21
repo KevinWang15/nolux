@@ -2,6 +2,7 @@
 //! Unlike `CGEventTap` or global `NSEvent` monitors, Carbon hotkeys work system-wide
 //! with ZERO Accessibility and ZERO Input Monitoring permissions.
 
+use crate::platform::{ErrorKind, PlatformError, PlatformResult};
 use std::ffi::c_void;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -79,11 +80,14 @@ pub struct GlobalBlackoutHotkey {
 }
 
 impl GlobalBlackoutHotkey {
-    pub fn register() -> Result<Self, String> {
+    pub fn register() -> PlatformResult<Self> {
         unsafe {
             let target = GetApplicationEventTarget();
             if target.is_null() {
-                return Err("无法获取 macOS 应用事件目标".to_string());
+                return Err(PlatformError::with_detail(
+                    ErrorKind::HotkeyRegister,
+                    "GetApplicationEventTarget returned null",
+                ));
             }
 
             let spec = EventTypeSpec {
@@ -94,7 +98,10 @@ impl GlobalBlackoutHotkey {
             let status =
                 InstallEventHandler(target, hotkey_handler, 1, &spec, null_mut(), &mut handler_ref);
             if status != 0 {
-                return Err(format!("安装全局快捷键处理器失败（OSStatus {status}）"));
+                return Err(PlatformError::with_detail(
+                    ErrorKind::HotkeyRegister,
+                    format!("InstallEventHandler OSStatus {status}"),
+                ));
             }
 
             let mut hotkey_ref: EventHotKeyRef = null_mut();
@@ -112,8 +119,9 @@ impl GlobalBlackoutHotkey {
             );
             if status != 0 {
                 let _ = RemoveEventHandler(handler_ref);
-                return Err(format!(
-                    "注册全局快捷键 ⌃⌘W 失败（可能已被其它应用占用，OSStatus {status}）"
+                return Err(PlatformError::with_detail(
+                    ErrorKind::HotkeyRegister,
+                    format!("RegisterEventHotKey OSStatus {status}"),
                 ));
             }
 
