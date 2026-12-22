@@ -12,7 +12,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, MainThreadOnly};
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSEventType, NSScreen,
+    NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSScreen,
     NSScreenSaverWindowLevel, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_core_foundation::CGSize;
@@ -29,7 +29,7 @@ use objc2_metal::{
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use std::cell::Cell;
 use std::ptr::{null_mut, NonNull};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -159,9 +159,17 @@ impl BlackoutWindow {
 
 const WAKE_GRACE_MS: u64 = crate::state::BLACKOUT_WAKE_GRACE_MS as u64;
 const CURSOR_WAKE_THRESHOLD_PT: f64 = 4.0;
+const HELD_MODIFIER_FLAGS: NSEventModifierFlags = NSEventModifierFlags::Shift
+    .union(NSEventModifierFlags::Control)
+    .union(NSEventModifierFlags::Option)
+    .union(NSEventModifierFlags::Command)
+    .union(NSEventModifierFlags::Function);
+const TRACKED_MODIFIER_FLAGS: NSEventModifierFlags =
+    HELD_MODIFIER_FLAGS.union(NSEventModifierFlags::CapsLock);
 
 static WAKE_REQUESTED: AtomicBool = AtomicBool::new(false);
 static ENTERED_MONOTONIC_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_MODIFIER_FLAGS: AtomicUsize = AtomicUsize::new(0);
 static START_ORIGIN: OnceLock<Instant> = OnceLock::new();
 
 fn monotonic_ms() -> u64 {
@@ -320,6 +328,12 @@ impl Blackout {
 
         WAKE_REQUESTED.store(false, Ordering::Release);
         ENTERED_MONOTONIC_MS.store(monotonic_ms(), Ordering::Release);
+        LAST_MODIFIER_FLAGS.store(
+            NSEvent::modifierFlags_class()
+                .intersection(TRACKED_MODIFIER_FLAGS)
+                .0,
+            Ordering::Release,
+        );
 
         let origin_mouse = Cell::new(NSEvent::mouseLocation());
         let monitor_block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
@@ -329,6 +343,9 @@ impl Blackout {
             if now.saturating_sub(entered) < WAKE_GRACE_MS {
                 if ev.r#type() == NSEventType::MouseMoved {
                     origin_mouse.set(NSEvent::mouseLocation());
+                } else if ev.r#type() == NSEventType::FlagsChanged {
+                    let cur = ev.modifierFlags().intersection(TRACKED_MODIFIER_FLAGS);
+                    LAST_MODIFIER_FLAGS.store(cur.0, Ordering::Release);
                 } else if ev.r#type() == NSEventType::KeyDown {
                     return null_mut();
                 }
@@ -347,6 +364,19 @@ impl Blackout {
                 | NSEventType::OtherMouseDown
                 | NSEventType::ScrollWheel
                 | NSEventType::KeyDown => true,
+                NSEventType::FlagsChanged => {
+                    let cur = ev.modifierFlags().intersection(TRACKED_MODIFIER_FLAGS);
+                    let prev = NSEventModifierFlags::from_bits_retain(
+                        LAST_MODIFIER_FLAGS.swap(cur.0, Ordering::AcqRel),
+                    );
+                    let newly_pressed = !cur
+                        .difference(prev)
+                        .intersection(HELD_MODIFIER_FLAGS)
+                        .is_empty();
+                    let caps_toggled = cur.contains(NSEventModifierFlags::CapsLock)
+                        != prev.contains(NSEventModifierFlags::CapsLock);
+                    newly_pressed || caps_toggled
+                }
                 _ => false,
             };
             if should_wake {
@@ -363,7 +393,8 @@ impl Blackout {
             | NSEventMask::RightMouseDown
             | NSEventMask::OtherMouseDown
             | NSEventMask::ScrollWheel
-            | NSEventMask::KeyDown;
+            | NSEventMask::KeyDown
+            | NSEventMask::FlagsChanged;
         let event_monitor = unsafe {
             NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &monitor_block)
         };
@@ -392,6 +423,12 @@ impl Blackout {
         // Start the full 0.5s wake grace period once all blackout surfaces are on screen.
         ENTERED_MONOTONIC_MS.store(monotonic_ms(), Ordering::Release);
         WAKE_REQUESTED.store(false, Ordering::Release);
+        LAST_MODIFIER_FLAGS.store(
+            NSEvent::modifierFlags_class()
+                .intersection(TRACKED_MODIFIER_FLAGS)
+                .0,
+            Ordering::Release,
+        );
 
         Ok(Self {
             queue,
@@ -407,6 +444,13 @@ impl Blackout {
     }
 
     pub fn ensure_topmost(&mut self) {
+        // Clear bits for modifiers that were released while another app held focus,
+        // without ever setting bits so a fresh Command/Shift/Option/Control press is never masked.
+        let live_held = NSEvent::modifierFlags_class().intersection(HELD_MODIFIER_FLAGS);
+        LAST_MODIFIER_FLAGS.fetch_and(
+            live_held.0 | NSEventModifierFlags::CapsLock.0,
+            Ordering::AcqRel,
+        );
         let level = blackout_window_level();
         for surface in &self.surfaces {
             surface.window.setLevel(level);
@@ -415,6 +459,11 @@ impl Blackout {
     }
 
     pub fn refresh(&mut self) -> PlatformResult<()> {
+        let live_held = NSEvent::modifierFlags_class().intersection(HELD_MODIFIER_FLAGS);
+        LAST_MODIFIER_FLAGS.fetch_and(
+            live_held.0 | NSEventModifierFlags::CapsLock.0,
+            Ordering::AcqRel,
+        );
         let level = blackout_window_level();
         for surface in &self.surfaces {
             present_zero_frame(&self.queue, &surface.layer)
