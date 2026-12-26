@@ -519,6 +519,11 @@ impl WindowsWindow {
 
             if params.is_resizable {
                 dwstyle |= WS_THICKFRAME | WS_MAXIMIZEBOX;
+            } else if params.kind != WindowKind::Dialog {
+                // Keep `WS_THICKFRAME` on fixed-size normal windows so Windows 11 DWM honors
+                // `DWMWA_BORDER_COLOR` (`DWMWA_COLOR_NONE`) and `DWMWA_WINDOW_CORNER_PREFERENCE`
+                // (`DWMWCP_ROUND`). Resizing is blocked in `WM_NCHITTEST` and `WM_SYSCOMMAND`.
+                dwstyle |= WS_THICKFRAME;
             }
 
             if params.is_minimizable {

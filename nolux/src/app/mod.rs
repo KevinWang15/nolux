@@ -75,6 +75,7 @@ pub fn run(options: LaunchOptions) -> Result<(), String> {
                     }),
                     window_background: WindowBackgroundAppearance::Opaque,
                     window_corner_preference: WindowCornerPreference::Round,
+                    hide_window_border: cfg!(target_os = "windows"),
                     is_resizable: false,
                     is_minimizable: true,
                     window_min_size: None,

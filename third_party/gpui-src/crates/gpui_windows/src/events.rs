@@ -110,6 +110,12 @@ impl WindowsWindowInner {
             WM_MOVE => self.handle_move_msg(handle, lparam),
             WM_SIZE => self.handle_size_msg(handle, wparam, lparam),
             WM_GETMINMAXINFO => self.handle_get_min_max_info_msg(lparam),
+            WM_SYSCOMMAND
+                if !self.is_resizable
+                    && matches!((wparam.0 & 0xFFF0) as u32, SC_SIZE | SC_MAXIMIZE) =>
+            {
+                Some(0)
+            }
             WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => self.handle_size_move_loop(handle),
             WM_EXITSIZEMOVE | WM_EXITMENULOOP => self.handle_size_move_loop_exit(handle),
             WM_TIMER => self.handle_timer_msg(handle, wparam),
@@ -1208,45 +1214,64 @@ impl WindowsWindowInner {
             None
         };
 
-        if !self.hide_title_bar {
-            // If the OS draws the title bar, we don't need to handle hit test messages.
-            return drag_area;
-        }
+        if self.hide_title_bar {
+            let dpi = unsafe { GetDpiForWindow(handle) };
+            // We do not use the OS title bar, so the default `DefWindowProcW` will only register a 1px edge for resizes
+            // We need to calculate the frame thickness ourselves and do the hit test manually.
+            let frame_y = get_frame_thicknessx(dpi);
+            let frame_x = get_frame_thicknessy(dpi);
+            let mut cursor_point = POINT {
+                x: lparam.signed_loword().into(),
+                y: lparam.signed_hiword().into(),
+            };
 
-        let dpi = unsafe { GetDpiForWindow(handle) };
-        // We do not use the OS title bar, so the default `DefWindowProcW` will only register a 1px edge for resizes
-        // We need to calculate the frame thickness ourselves and do the hit test manually.
-        let frame_y = get_frame_thicknessx(dpi);
-        let frame_x = get_frame_thicknessy(dpi);
-        let mut cursor_point = POINT {
-            x: lparam.signed_loword().into(),
-            y: lparam.signed_hiword().into(),
-        };
-
-        unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
-        if self.is_resizable
-            && !self.state.is_maximized()
-            && 0 <= cursor_point.y
-            && cursor_point.y <= frame_y
-        {
-            // x-axis actually goes from -frame_x to 0
-            return Some(if cursor_point.x <= 0 {
-                HTTOPLEFT
-            } else {
-                let mut rect = Default::default();
-                unsafe { GetWindowRect(handle, &mut rect) }.log_err();
-                // right and bottom bounds of RECT are exclusive, thus `-1`
-                let right = rect.right - rect.left - 1;
-                // the bounds include the padding frames, so accommodate for both of them
-                if right - 2 * frame_x <= cursor_point.x {
-                    HTTOPRIGHT
+            unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
+            if self.is_resizable
+                && !self.state.is_maximized()
+                && 0 <= cursor_point.y
+                && cursor_point.y <= frame_y
+            {
+                // x-axis actually goes from -frame_x to 0
+                return Some(if cursor_point.x <= 0 {
+                    HTTOPLEFT
                 } else {
-                    HTTOP
-                }
-            } as _);
+                    let mut rect = Default::default();
+                    unsafe { GetWindowRect(handle, &mut rect) }.log_err();
+                    // right and bottom bounds of RECT are exclusive, thus `-1`
+                    let right = rect.right - rect.left - 1;
+                    // the bounds include the padding frames, so accommodate for both of them
+                    if right - 2 * frame_x <= cursor_point.x {
+                        HTTOPRIGHT
+                    } else {
+                        HTTOP
+                    }
+                } as _);
+            }
         }
 
-        drag_area
+        if let Some(area) = drag_area {
+            return Some(area);
+        }
+
+        if !self.is_resizable {
+            let hit = unsafe { DefWindowProcW(handle, WM_NCHITTEST, WPARAM(0), lparam) }.0;
+            if matches!(
+                hit as u32,
+                HTLEFT
+                    | HTRIGHT
+                    | HTTOP
+                    | HTBOTTOM
+                    | HTTOPLEFT
+                    | HTTOPRIGHT
+                    | HTBOTTOMLEFT
+                    | HTBOTTOMRIGHT
+            ) {
+                return Some(HTBORDER as _);
+            }
+            return Some(hit);
+        }
+
+        None
     }
 
     fn handle_nc_mouse_move_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
